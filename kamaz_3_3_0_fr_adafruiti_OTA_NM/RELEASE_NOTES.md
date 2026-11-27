@@ -27,6 +27,9 @@
   (`esp32:esp32:esp32s3:PartitionScheme=custom,FlashSize=16M,PSRAM=opi`).
 - Каталог скетча остаётся `kamaz_3_3_0_fr_adafruiti_OTA_NM`, версия в `app_version.h` —
   `V 3.4.0` (3.3.0 — ветка и тег `v3.3.0`).
+- В discovery добавлены `valve_faults`, `ota_status`, `heap_min`, `wifi_ip`.
+- **Линия 2 выпущена тем же контрактом как V 2.1.0** (топик `kemper/2/lvl/…`, узел `lvl_2`,
+  `device.identifiers` = `kemper_lvl_2`, бюджет `state` 6144 Б, тег `v2.1.0`).
 
 # V 10.16.8
 

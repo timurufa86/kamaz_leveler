@@ -3,9 +3,12 @@
 Прошивка системы выравнивания пневмоподвески (ESP32 / ESP32-S3 + FreeRTOS + GitHub OTA).
 
 - Две долгоживущие ветки: **`2.0.2`** (линия 2, ESP32 classic) и **`3.3.0`** (линия 3, ESP32-S3).
-  Теги: `v2.0.2`, `v3.3.0`.
-- Скетч линии 2: `kamaz_2_0_2_fr_adafruiti_OTA_NM/` — `V 2.0.2` (плата v2, ESP32 classic).
+  Теги: `v2.1.0` (линия 2), `v3.3.0` (линия 3).
+- Скетч линии 2: `kamaz_2_0_2_fr_adafruiti_OTA_NM/` — `V 2.1.0` (плата v2, ESP32 classic; MQTT по тому же
+  контракту, что линия 3).
 - Скетч линии 3: `kamaz_3_3_0_fr_adafruiti_OTA_NM/` — `V 3.4.0` (плата v3, ESP32-S3; MQTT вместо HTTP).
+- На линию — один скетч: в ветке `3.3.0` лежит только `kamaz_3_3_0_…`, в ветке `2.0.2` — только
+  `kamaz_2_0_2_…` (дубль каталога 2.x из дерева линии 3 убран).
 - Репозиторий: https://github.com/timurufa86/kamaz_leveler
 
 ## Аппаратная часть (PCB)
@@ -117,7 +120,7 @@ arduino-cli compile --config-file arduino-cli.yaml `
 одном репозитории, поэтому устройство фильтрует релизы по **MAJOR** из своего
 `VERSION` (`ota_list.cpp`, `releaseMatchesLocalMajor`): релиз с другим MAJOR или
 непарсящимся тегом пропускается с логом
-`[OTA] skip release v3.3.0 (major 3 != 2)`. Устройство линии 2 (V 2.0.2) никогда
+`[OTA] skip release v3.3.0 (major 3 != 2)`. Устройство линии 2 (V 2.1.0) никогда
 не поставит образ линии 3 (ESP32-S3) и наоборот. MAJOR — это и есть линия: 2 или 3.
 
 ## Используемые библиотеки
@@ -218,7 +221,7 @@ arduino-cli compile --config-file arduino-cli.yaml `
 - Страница «Информация» в меню — живая: версия, режим, MPU, давление в магистрали,
   Wi-Fi (SSID/RSSI), аптайм и свободная RAM, число активных ошибок.
 
-## Home Assistant по MQTT (V 3.4.0; линия 2 — V 2.0.2)
+## Home Assistant по MQTT (V 3.4.0; линия 2 — V 2.1.0)
 
 **MQTT — единственный сетевой канал данных.** HTTP-сервера в прошивке нет:
 класс веб-сервера ядра, таблица маршрутов, корневая HTML-страница и JSON-помощники
@@ -248,7 +251,10 @@ arduino-cli compile --config-file arduino-cli.yaml `
 
 - Discovery-узел — `lvl_<линия>` (`lvl_3`, `lvl_2`), топик
   `homeassistant/<component>/lvl_<линия>/<объект>/config`, retained.
-- `unique_id` = `object_id` = `lvl_<линия>_<объект>` (например `lvl_3_angle_x`).
+- `unique_id` = `object_id` = `lvl_<линия>_<объект>` (например `lvl_3_angle_x` → сущность
+  `sensor.lvl_3_angle_x`; префикс объекта не удваивается).
+- Диагностические сущности в discovery: `valve_faults` (линия 3), `ota_status`, `heap_min`,
+  `wifi_ip` (обе линии).
 - `device.identifiers` = `kemper_lvl_<линия>` — две линии и несколько устройств в
   одном брокере не склеиваются в одно устройство.
 - Исчезнувшие сущности гасятся (пустой retained-конфиг) при смене набора полей.
@@ -263,16 +269,15 @@ arduino-cli compile --config-file arduino-cli.yaml `
 
 > На время OTA MQTT останавливается (освобождает сокеты/кучу) и поднимается после.
 
-> **Расхождение (зафиксировано, правит FW):** в линии 2 (`kamaz_2_0_2`,
-> `mqtt_contract.h`) уровень линии в топике ещё не введён — `kemper/lvl/…`,
-> `KEMPER_STATE_MAX` = 4096, `device.identifiers` = `kemper_lvl`. Обе линии
-> должны выйти на схему выше.
+Обе линии — на одном контракте: линия 2 (`V 2.1.0`) публикует `kemper/2/lvl/…`,
+discovery-узел `lvl_2`, `unique_id` = `lvl_2_<объект>`, `device.identifiers` = `kemper_lvl_2`,
+бюджет тела `state` — те же 6144 Б.
 
 ## Версионирование и релиз
 
 - SemVer, **MAJOR = линия** (2 — плата v2/ESP32 classic, 3 — плата v3/ESP32-S3);
   MINOR — новая функция, PATCH — исправление; MINOR обнуляет PATCH. Политика веток — `BRANCHES.md`.
-- Текущее состояние: линия 2 — `V 2.0.2` (тег `v2.0.2`), линия 3 — `V 3.4.0` (тег `v3.3.0`).
+- Текущее состояние: линия 2 — `V 2.1.0` (тег `v2.1.0`), линия 3 — `V 3.4.0` (тег `v3.3.0`).
 - OTA-релиз: см. `.cursor/rules/github-ota-release.mdc`
   (ассеты `kamaz_leveler.bin` + `kamaz_leveler.bin.sha256`, тег `v<версия>`).
 
