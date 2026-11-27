@@ -1,7 +1,6 @@
 #include "ha_api.h"
 
 #include <WiFi.h>
-#include <WebServer.h>
 #include <ArduinoJson.h>
 
 #include "app_globals.h"
@@ -13,6 +12,8 @@
 #include "error_handler.h"
 #include "logger.h"
 #include "mode_ctrl.h"
+#include "mqtt_api.h"
+#include "mqtt_contract.h"   // KEMPER_STATE_MAX — бюджет тела state
 #include "mutex_guard.h"
 #include "service_ui.h"
 #include "task_monitor.h"
@@ -23,16 +24,17 @@
 extern uint32_t uptimeHours;
 extern char sta_ssid[33];
 
-/* ── Состояние модуля ── */
-static WebServer haServer(80);
-static volatile bool haServerRunning = false;
-static volatile bool haSuspended = false;
-static uint32_t haServed = 0;
-
+/* ── Состояние модуля ──
+ * HTTP-сервера здесь больше нет (контракт §«Левелер без HTTP»): остались
+ * таймеры (авто-стоп ручного, отложенное сохранение, отложенная перезагрузка)
+ * и очередь импульса. Единственный сетевой канал данных — MQTT
+ * (mqtt_client.cpp), такт которого зовётся из haTask ниже. */
+static volatile bool haSuspended = false;   // OTA: сеть не трогаем
 static bool haConfigDirty = false;
 static uint32_t haConfigDirtyMs = 0;
 static uint32_t haManualStopAt = 0;
 static uint32_t haRestartAt = 0;
+static uint32_t haCmdCount = 0;             // исполнено команд (диагностика в state)
 
 struct PendingPulse {
   bool valid = false;
@@ -93,27 +95,12 @@ static bool parsePad(const String &s, Pad &out) {
   return false;
 }
 
-static bool authorized() {
-  const char *token = cfg_getHaToken();
-  if (token == nullptr || token[0] == '\0') return true;
-  String k = haServer.header("X-Api-Key");
-  if (k.length() == 0) k = haServer.arg("key");
-  return k == token;
-}
-
-static void sendJson(int code, const String &body) {
-  haServer.sendHeader("Connection", "close");
-  haServer.sendHeader("Cache-Control", "no-store");
-  haServer.send(code, "application/json; charset=utf-8", body);
-}
-
-static void sendError(int code, const char *msg, const char *detail = nullptr) {
-  DynamicJsonDocument doc(384);
-  doc["error"] = msg;
-  if (detail) doc["detail"] = detail;
-  String out;
-  serializeJson(doc, out);
-  sendJson(code, out);
+/** Записать причину отказа в буфер вызывающего (без String: путь короткий). */
+static bool failWith(char *err, size_t cap, const char *why) {
+  if (err && cap) {
+    snprintf(err, cap, "%s", why ? why : "?");
+  }
+  return false;
 }
 
 /** Причина, по которой пневматика сейчас недоступна (nullptr = можно). */
@@ -127,9 +114,12 @@ static const char *pneumaticBlock() {
   return nullptr;
 }
 
-/* ── Телеметрия ── */
-static void buildStateJson(String &out) {
-  DynamicJsonDocument doc(6144);
+/* ── Телеметрия (тело state, бывший GET /api/state) ──
+ * Ключи тела не переписаны ни на один байт по сравнению с прежним REST: на них
+ * адресованы HA-шаблоны. Замена только у двух полей, которые описывали
+ * удалённый HTTP-сервер: server → mqtt (связь с брокером), requests → cmds. */
+void haStateJson(String &out) {
+  DynamicJsonDocument doc(KEMPER_STATE_MAX);
   doc["version"] = VERSION;
   doc["uptime_s"] = millis() / 1000UL;
 
@@ -209,22 +199,20 @@ static void buildStateJson(String &out) {
     o["status"] = otaStatus;
   }
 
+  /* HTTP-сервера нет: поле server заменено на состояние брокера, requests — на
+     число исполненных команд. HA-шаблоны адресуют тело ниже этих полей. */
   doc["ha"]["enabled"] = haEnabled;
-  doc["ha"]["server"] = haServerRunning;
-  doc["ha"]["requests"] = haServed;
+  doc["ha"]["mqtt"] = haIsOnline();
+  doc["ha"]["cmds"] = haCmdCount;
 
+  if (doc.overflowed()) {
+    MQTT_LOGW("state: JSON переполнил бюджет %u Б — тело усечено", (unsigned)KEMPER_STATE_MAX);
+  }
   serializeJson(doc, out);
 }
 
-static void handleState() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
-  String out;
-  buildStateJson(out);
-  sendJson(200, out);
-}
-
-/* ── Настройки ── */
-static void buildConfigJson(String &out) {
+/* ── Настройки (бывшие GET/POST /api/config) ── */
+void haConfigJson(String &out) {
   DynamicJsonDocument doc(6144);
   {
     MutexGuard guard(xConfigMutex, pdMS_TO_TICKS(200));
@@ -234,122 +222,77 @@ static void buildConfigJson(String &out) {
   serializeJson(doc, out);
 }
 
-static void handleConfigGet() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
-  String out;
-  buildConfigJson(out);
-  sendJson(200, out);
-}
-
-static void handleConfigPost() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
+bool haApplyConfigJson(const char *data, size_t len, char *why, size_t whyCap,
+                       String *applied, String *rejected) {
   DynamicJsonDocument doc(2048);
-  DeserializationError je = deserializeJson(doc, haServer.arg("plain"));
-  if (je || !doc.is<JsonObjectConst>()) { sendError(400, "bad_json"); return; }
-  if (!doc.as<JsonObjectConst>().size()) { sendError(400, "empty_object"); return; }
+  DeserializationError je = deserializeJson(doc, data, len);
+  if (je || !doc.is<JsonObjectConst>()) return failWith(why, whyCap, "bad_json");
+  if (!doc.as<JsonObjectConst>().size()) return failWith(why, whyCap, "empty_object");
 
-  String applied, rejected, err;
-  ConfigManager::applyJsonObject(doc.as<JsonObjectConst>(), true, &applied,
-                                 &rejected, &err);
+  String apl, rej, err;
+  ConfigManager::applyJsonObject(doc.as<JsonObjectConst>(), true, &apl, &rej, &err);
+  if (applied) *applied = apl;
+  if (rejected) *rejected = rej;
   if (err.length()) {
     // 10.16.1: запрещённые/неизвестные поля — явный отказ со списком.
-    if (err == "rejected_fields") {
-      DynamicJsonDocument res(512);
-      res["error"] = "rejected_fields";
-      res["rejected"] = rejected.c_str();
-      String out;
-      serializeJson(res, out);
-      sendJson(403, out);
-    } else {
-      sendError(409, err.c_str());
-    }
-    return;
+    return failWith(why, whyCap, err.c_str());
   }
-
   haConfigDirty = true;
   haConfigDirtyMs = millis();
-
-  DynamicJsonDocument res(768);
-  res["ok"] = true;
-  res["applied"] = applied.length() ? applied.c_str() : "";
-  res["rejected"] = rejected.length() ? rejected.c_str() : "";
-  res["saved"] = false;
-  String out;
-  serializeJson(res, out);
-  sendJson(200, out);
+  return true;
 }
 
-/* ── Режим ── */
-static void handleMode() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
-  DynamicJsonDocument doc(256);
-  if (deserializeJson(doc, haServer.arg("plain"))) { sendError(400, "bad_json"); return; }
-  const String m = doc["mode"] | "";
+/* ── Режим (бывший POST /api/mode) ── */
+bool haSetMode(const char *mode, char *err, size_t errCap) {
+  if (!mode || !mode[0]) return failWith(err, errCap, "mode_must_be_auto_or_manual");
   SystemMode target;
-  if (m == "auto" || m == "AUTO") target = SystemMode::AUTO;
-  else if (m == "manual" || m == "MANUAL") target = SystemMode::MANUAL;
-  else { sendError(400, "mode_must_be_auto_or_manual"); return; }
-  if (target == SystemMode::MOVEMENT) { sendError(409, "movement_not_supported"); return; }
+  if (strcasecmp(mode, "auto") == 0) target = SystemMode::AUTO;
+  else if (strcasecmp(mode, "manual") == 0) target = SystemMode::MANUAL;
+  else return failWith(err, errCap, "mode_must_be_auto_or_manual");
 
-  if (!switchSystemMode(target, "ha")) {
-    sendError(409, "mode_switch_rejected");
-    return;
+  if (!switchSystemMode(target, "mqtt")) {
+    return failWith(err, errCap, "mode_switch_rejected");
   }
-  DynamicJsonDocument res(256);
-  res["ok"] = true;
-  res["mode"] = modeName(target);
-  String out;
-  serializeJson(res, out);
-  sendJson(200, out);
+  return true;
 }
 
-/* ── Ручное управление ── */
-static void handleManual() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
+/* ── Ручное управление (бывший POST /api/manual) ── */
+bool haManualCommand(const char *data, size_t len, char *err, size_t errCap,
+                     char *dataOut, size_t dataCap) {
+  if (dataOut && dataCap) dataOut[0] = '\0';
   DynamicJsonDocument doc(512);
-  if (deserializeJson(doc, haServer.arg("plain"))) { sendError(400, "bad_json"); return; }
+  if (deserializeJson(doc, data, len)) return failWith(err, errCap, "bad_json");
   const String action = doc["action"] | "";
 
   if (action == "stop") {
     stopManualOperation();
     haManualStopAt = 0;
-    DynamicJsonDocument res(128);
-    res["ok"] = true;
-    res["action"] = "stop";
-    String out;
-    serializeJson(res, out);
-    sendJson(200, out);
-    return;
+    if (dataOut && dataCap) snprintf(dataOut, dataCap, "{\"action\":\"stop\"}");
+    return true;
   }
 
   const char *blocked = pneumaticBlock();
-  if (blocked) { sendError(423, blocked); return; }
+  if (blocked) return failWith(err, errCap, blocked);
 
   Pad pad;
-  if (!parsePad(doc["pad"] | "", pad)) { sendError(400, "bad_pad"); return; }
+  if (!parsePad(doc["pad"] | "", pad)) return failWith(err, errCap, "bad_pad");
   const bool inflate = doc["inflate"] | false;
 
   if (action == "start") {
     const ManualStartResult r = startManualOperation(pad, inflate);
-    if (r != ManualStartResult::Ok) {
-      sendError(409, manualStartResultStr(r));
-      return;
-    }
+    if (r != ManualStartResult::Ok) return failWith(err, errCap, manualStartResultStr(r));
     haManualStopAt = millis() + (uint32_t)cfg_getManualMaxTimeSec() * 1000UL;
-    DynamicJsonDocument res(256);
-    res["ok"] = true;
-    res["action"] = "start";
-    res["pad"] = padKey(pad);
-    res["inflate"] = inflate;
-    res["auto_stop_ms"] = (uint32_t)cfg_getManualMaxTimeSec() * 1000UL;
-    String out;
-    serializeJson(res, out);
-    sendJson(200, out);
-    return;
+    if (dataOut && dataCap) {
+      snprintf(dataOut, dataCap,
+               "{\"action\":\"start\",\"pad\":\"%s\",\"inflate\":%s,\"auto_stop_ms\":%lu}",
+               padKey(pad), inflate ? "true" : "false",
+               (unsigned long)((uint32_t)cfg_getManualMaxTimeSec() * 1000UL));
+    }
+    return true;
   }
 
   if (action == "pulse") {
-    if (s_pulse.valid) { sendError(409, "pulse_busy"); return; }
+    if (s_pulse.valid) return failWith(err, errCap, "pulse_busy");
     float secs = doc["seconds"] | 2.0f;
     const float maxS = (float)cfg_getManualMaxTimeSec();
     secs = constrain(secs, 0.2f, maxS);
@@ -357,167 +300,82 @@ static void handleManual() {
     s_pulse.pad = pad;
     s_pulse.inflate = inflate;
     s_pulse.ms = (uint32_t)(secs * 1000.0f);
-    DynamicJsonDocument res(256);
-    res["ok"] = true;
-    res["action"] = "pulse";
-    res["pad"] = padKey(pad);
-    res["inflate"] = inflate;
-    res["ms"] = s_pulse.ms;
-    res["queued"] = true;
-    String out;
-    serializeJson(res, out);
-    sendJson(202, out);
-    return;
+    if (dataOut && dataCap) {
+      snprintf(dataOut, dataCap,
+               "{\"action\":\"pulse\",\"pad\":\"%s\",\"inflate\":%s,\"ms\":%lu,\"queued\":true}",
+               padKey(pad), inflate ? "true" : "false", (unsigned long)s_pulse.ms);
+    }
+    return true;
   }
 
-  sendError(400, "action_must_be_start_stop_or_pulse");
+  return failWith(err, errCap, "action_must_be_start_stop_or_pulse");
 }
 
-/* ── Действия ── */
-static void handleAction() {
-  if (!authorized()) { sendError(401, "unauthorized"); return; }
-  DynamicJsonDocument doc(256);
-  if (deserializeJson(doc, haServer.arg("plain"))) { sendError(400, "bad_json"); return; }
-  const String action = doc["action"] | "";
+/* ── Действия (бывший POST /api/action) ──
+ * Набор имён сохранён ОДИН-В-ОДИН с прежним REST-обработчиком этой ветки:
+ * reset_errors, stop_all, emergency_stop, save, restart. */
+bool haSaveConfig() {
+  const bool ok = ConfigManager::save();
+  if (ok) haConfigDirty = false;
+  return ok;
+}
 
-  if (action == "reset_errors") {
+void haRequestRestart(uint32_t delayMs) { haRestartAt = millis() + delayMs; }
+
+void haNoteCommand() { haCmdCount++; }
+
+bool haActionCommand(const char *name, char *err, size_t errCap) {
+  if (!name || !name[0]) return failWith(err, errCap, "unknown_action");
+  if (strcmp(name, "reset_errors") == 0) {
     resetSystemErrors();
-  } else if (action == "stop_all") {
+  } else if (strcmp(name, "stop_all") == 0) {
     stopManualOperation();
     haManualStopAt = 0;
     closeAllValves();
-  } else if (action == "emergency_stop") {
+  } else if (strcmp(name, "emergency_stop") == 0) {
     emergencyStop();
-  } else if (action == "save") {
-    const bool ok = ConfigManager::save();
-    haConfigDirty = false;
-    DynamicJsonDocument res(128);
-    res["ok"] = ok;
-    res["action"] = "save";
-    String out;
-    serializeJson(res, out);
-    sendJson(ok ? 200 : 500, out);
-    return;
-  } else if (action == "restart") {
-    haRestartAt = millis() + 300;
+  } else if (strcmp(name, "save") == 0) {
+    if (!haSaveConfig()) return failWith(err, errCap, "save_failed");
+  } else if (strcmp(name, "restart") == 0) {
+    haRequestRestart();
   } else {
-    sendError(400, "unknown_action");
-    return;
+    return failWith(err, errCap, "unknown_action");
   }
-
-  DynamicJsonDocument res(192);
-  res["ok"] = true;
-  res["action"] = action;
-  String out;
-  serializeJson(res, out);
-  sendJson(200, out);
-}
-
-static void handleRoot() {
-  haServed++;
-  String body = "<html><head><meta charset='utf-8'><title>Kamaz Leveler</title></head><body>";
-  body += "<h3>Kamaz Leveler</h3><p>Version: ";
-  body += VERSION;
-  body += "<br>Mode: ";
-  body += modeName(currentSystemMode);
-  body += "<br>Free heap: ";
-  body += String(ESP.getFreeHeap());
-  body += "</p><ul>";
-  body += "<li><a href='/api/state'>/api/state</a></li>";
-  body += "<li><a href='/api/config'>/api/config</a></li>";
-  body += "<li><a href='/api/health'>/api/health</a></li>";
-  body += "</ul></body></html>";
-  haServer.sendHeader("Connection", "close");
-  haServer.send(200, "text/html; charset=utf-8", body);
-}
-
-static void handleHealth() {
-  haServed++;
-  DynamicJsonDocument doc(192);
-  doc["ok"] = true;
-  doc["version"] = VERSION;
-  doc["ha_enabled"] = haEnabled;
-  String out;
-  serializeJson(doc, out);
-  sendJson(200, out);
-}
-
-static void handleNotFound() {
-  haServed++;
-  sendError(404, "not_found");
-}
-
-/* ── Управление сервером ── */
-static void startServer() {
-  if (haServerRunning) return;
-  /* 10.16.3: ESP32 WebServer по умолчанию хранит только Authorization/ETag —
-     без collectHeaders() server.header("X-Api-Key") всегда пустой (401). */
-  static const char *kHaHeaders[] = {"X-Api-Key"};
-  haServer.collectHeaders(kHaHeaders, 1);
-  haServer.on("/", HTTP_GET, handleRoot);
-  haServer.on("/api/health", HTTP_GET, handleHealth);
-  haServer.on("/api/state", HTTP_GET, handleState);
-  haServer.on("/api/config", HTTP_GET, handleConfigGet);
-  haServer.on("/api/config", HTTP_POST, handleConfigPost);
-  haServer.on("/api/mode", HTTP_POST, handleMode);
-  haServer.on("/api/manual", HTTP_POST, handleManual);
-  haServer.on("/api/action", HTTP_POST, handleAction);
-  haServer.onNotFound(handleNotFound);
-  haServer.begin();
-  /* 10.16.8: modem-sleep давал потери пакетов и паузы до 10 с при опросе HA
-     (TCP-ретрансмиты) — на время работы HTTP-сервера сон Wi-Fi выключаем. */
-  WiFi.setSleep(false);
-  haServerRunning = true;
-  haServed = 0;
-  Logger::log(Logger::INFO, "HA", "HTTP API: 80, /api/state");
-  SERIAL_DBG("[HA] server started, ip=%s\n", WiFi.localIP().toString().c_str());
-}
-
-static void stopServer() {
-  if (!haServerRunning) return;
-  haServer.stop();
-  WiFi.setSleep(true);  /* 10.16.8: вернуть энергосбережение, когда API выключен */
-  haServerRunning = false;
-  Logger::log(Logger::INFO, "HA", "HTTP API остановлен");
-  SERIAL_DBGLN("[HA] server stopped");
+  return true;
 }
 
 /* ── Публичный API ── */
 bool haIsEnabled() { return haEnabled; }
 
-/* 10.16.2: индикатор в статус-баре — только когда сервер реально доступен HA. */
-bool haIsOnline() {
-  return haEnabled && haServerRunning && !haSuspended &&
-         WiFi.status() == WL_CONNECTED;
-}
+/* Индикатор в статус-баре — только когда брокер реально на связи. */
+bool haIsOnline() { return haEnabled && !haSuspended && mqttUp(); }
 
 const char *haStatusText() {
   static char buf[64];
   if (!haEnabled) return "Выкл";
-  if (WiFi.status() != WL_CONNECTED) return "нет Wi-Fi";
-  snprintf(buf, sizeof(buf), "http://%s/api/state",
-           WiFi.localIP().toString().c_str());
-  return buf;
+  MqttCfg c = ConfigManager::mqtt();
+  if (!c.host[0]) return "нет брокера";
+  (void)c;  // адрес брокера в меню не выводим: строка обрезается, а адрес смотрят в консоли (HA STATUS)
+  return mqttUp() ? "онлайн" : "нет связи";
 }
 
 void haSetEnabled(bool enabled) {
   haEnabled = enabled;
   cfg_setHaEnabled(enabled);
   const bool ok = ConfigManager::save();
-  SERIAL_DBG("[HA] %s (save=%d)\n", enabled ? "ON" : "OFF", ok ? 1 : 0);
-  if (!enabled) stopServer();
+  SERIAL_DBG("[HA] MQTT %s (save=%d)\n", enabled ? "ON" : "OFF", ok ? 1 : 0);
+  /* Модуль применит флаг на ближайшем такте HaTask: включение поднимет клиента,
+     выключение опубликует avail=offline и освободит буферы — без перезагрузки. */
+  mqttOnCfgChanged();
 }
 
 void haOtaBegin() {
   haSuspended = true;
-  stopServer();
 }
 
 void haOtaEnd() {
   haSuspended = false;
 }
-
-uint32_t haRequestsServed() { return haServed; }
 
 void haTick() {
   const uint32_t now = millis();
@@ -533,14 +391,14 @@ void haTick() {
     }
   }
 
-  // Отложенная запись конфига (защита флеша от частых POST /api/config).
+  // Отложенная запись конфига (защита флеша от частых записей cfg/<field>/set).
   if (haConfigDirty && (now - haConfigDirtyMs) >= 10000UL) {
     haConfigDirty = false;
     ConfigManager::save();
     SERIAL_DBGLN("[HA] config saved (deferred)");
   }
 
-  // Отложенная перезагрузка (успеть отдать HTTP-ответ).
+  // Отложенная перезагрузка (успеть отдать ack).
   if (haRestartAt != 0 && (int32_t)(now - haRestartAt) >= 0) {
     haRestartAt = 0;
     ESP.restart();
@@ -549,7 +407,6 @@ void haTick() {
 
 void haTask(void *pvParameters) {
   (void)pvParameters;
-  static uint32_t lastStatusLog = 0;
   for (;;) {
     TaskPool::markRun(taskIndex_HA);
     TaskMonitor::updateTaskStatus(TaskMonitor::TASK_HA);
@@ -568,22 +425,17 @@ void haTask(void *pvParameters) {
       }
     }
 
-    const bool wifiUp = (WiFi.status() == WL_CONNECTED);
-    if (haEnabled && !haSuspended && wifiUp && currentSystemMode != SystemMode::MOVEMENT) {
-      startServer();
-      haServer.handleClient();
-    } else {
-      stopServer();
-      if (!wifiUp && millis() - lastStatusLog > 30000UL) {
-        lastStatusLog = millis();
-        SERIAL_DBGLN("[HA] waiting for Wi-Fi STA");
-      }
-    }
+    /* Сетевой канал данных: MQTT. При выключенном «HA MQTT» mqttTick() выходит
+       по первой проверке флага — ни сети, ни лога, ни попыток подключения. */
+    if (!haSuspended) mqttTick(millis());
     vTaskDelay(pdMS_TO_TICKS(5));
   }
 }
 
-/* ── Serial-консоль ── */
+/* ── Serial-консоль ──
+ * Токен X-Api-Key был частью удалённого HTTP-API и здесь больше не нужен;
+ * параметры брокера вводятся с консоли, потому что веб-формы у платы нет:
+ *   HA HOST <ip|имя>  HA PORT <n>  HA USER <s>  HA PASS <s>  HA PREFIX <s> */
 bool haHandleSerialCommand(const char *line) {
   if (line == nullptr) return false;
   if (strncmp(line, "HA", 2) != 0 && strncmp(line, "ha", 2) != 0) return false;
@@ -593,69 +445,55 @@ bool haHandleSerialCommand(const char *line) {
   while (*rest == ' ') rest++;
 
   if (strcasecmp(rest, "STATUS") == 0 || *rest == '\0') {
-    Serial.printf("[HA] enabled=%d server=%d online=%d token=%s ip=%s\n",
-                  haEnabled ? 1 : 0, haServerRunning ? 1 : 0, haIsOnline() ? 1 : 0,
-                  cfg_getHaToken()[0] ? "set" : "none",
+    MqttCfg c = ConfigManager::mqtt();
+    Serial.printf("[HA] enabled=%d mqtt=%d broker=%s:%u user=%s pass=%s prefix=%s ip=%s\n",
+                  haEnabled ? 1 : 0, mqttUp() ? 1 : 0, c.host[0] ? c.host : "(нет)",
+                  (unsigned)c.port, c.user[0] ? "set" : "none",
+                  c.pass[0] ? "set" : "none", c.prefix,
                   WiFi.localIP().toString().c_str());
-    return true;
-  }
-  if (strcasecmp(rest, "SELFTEST") == 0) {
-    /* Полный HTTP-круг к собственному серверу: проверка сокета, парсинга, авторизации. */
-    WiFiClient client;
-    const IPAddress ip = WiFi.localIP();
-    if (!client.connect(ip, 80)) {
-      Serial.println("[HA] selftest > connect fail");
-      return true;
-    }
-    client.printf("GET /api/state HTTP/1.1\r\nHost: %s\r\n",
-                  ip.toString().c_str());
-    if (cfg_getHaToken()[0]) {
-      client.printf("X-Api-Key: %s\r\n", cfg_getHaToken());
-    }
-    client.print("Connection: close\r\n\r\n");
-    const uint32_t t0 = millis();
-    String resp;
-    while (millis() - t0 < 5000UL && (client.connected() || client.available())) {
-      while (client.available()) resp += (char)client.read();
-      delay(1);
-    }
-    client.stop();
-    const int nl = resp.indexOf("\r\n");
-    Serial.printf("[HA] selftest > %s (%u bytes)\n",
-                  nl > 0 ? resp.substring(0, nl).c_str() : resp.c_str(),
-                  (unsigned)resp.length());
     return true;
   }
   if (strcasecmp(rest, "STATE") == 0) {
     String out;
-    buildStateJson(out);
+    haStateJson(out);
     Serial.printf("[HA] %s\n", out.c_str());
     return true;
   }
   if (strcasecmp(rest, "CONFIG") == 0) {
     String out;
-    buildConfigJson(out);
+    haConfigJson(out);
     Serial.printf("[HA] %s\n", out.c_str());
     return true;
   }
   if (strcasecmp(rest, "ON") == 0) {
     haSetEnabled(true);
-    Serial.println("[HA] ON");
+    Serial.println("[HA] MQTT ON");
     return true;
   }
   if (strcasecmp(rest, "OFF") == 0) {
     haSetEnabled(false);
-    Serial.println("[HA] OFF");
+    Serial.println("[HA] MQTT OFF");
     return true;
   }
-  if (strncasecmp(rest, "TOKEN", 5) == 0 && (rest[5] == ' ' || rest[5] == '\0')) {
-    const char *val = rest + 5;
+  /* HA HOST|PORT|USER|PASS|PREFIX <значение> — параметры брокера. */
+  static const struct { const char *cmd; const char *field; } kSet[] = {
+      {"HOST", "host"}, {"PORT", "port"}, {"USER", "user"},
+      {"PASS", "pass"}, {"PREFIX", "prefix"}};
+  for (const auto &s : kSet) {
+    const size_t n = strlen(s.cmd);
+    if (strncasecmp(rest, s.cmd, n) != 0) continue;
+    if (rest[n] != ' ' && rest[n] != '\0') continue;
+    const char *val = rest + n;
     while (*val == ' ') val++;
-    cfg_setHaToken(val);
-    ConfigManager::save();
-    Serial.printf("[HA] token %s\n", strlen(val) ? "set" : "cleared");
+    if (!cfg_setMqttField(s.field, val)) {
+      Serial.printf("[HA] %s: неверное значение\n", s.cmd);
+      return true;
+    }
+    const bool ok = ConfigManager::save();
+    mqttOnCfgChanged();  // применяется на такте HaTask, без перезагрузки
+    Serial.printf("[HA] %s = %s (save=%d)\n", s.cmd, val, ok ? 1 : 0);
     return true;
   }
-  Serial.println("[HA] usage: HA ON|OFF|STATUS|TOKEN <str>|STATE");
+  Serial.println("[HA] usage: HA ON|OFF|STATUS|STATE|CONFIG|HOST|PORT|USER|PASS|PREFIX <v>");
   return true;
 }

@@ -1,5 +1,6 @@
 #include "config_manager.h"
 #include "logger.h"
+#include "mqtt_api.h"   // 2.0.2: mqttOnCfgChanged() — «HA MQTT» без перезагрузки
 #include "wifi_setup.h"
 #include "imu_dmp.h"
 #include "imu_motion.h"
@@ -82,6 +83,7 @@ int cfg_getTimeInterval() { return ConfigManager::getTimeInterval(); }
 /** Применение настроек к железу сразу после сохранения (без перезагрузки). */
 void applyRuntimeSettings() {
   haEnabled = ConfigManager::getHaEnabled();  // 10.16.0: зеркало для HaTask
+  mqttOnCfgChanged();                         // 2.0.2: «HA MQTT» применится на такте HaTask
   backlightDimmed = false;
   applyBacklightPwm(constrain(ConfigManager::getContrast(), CONTRAST_MIN, CONTRAST_MAX));
 
@@ -349,11 +351,20 @@ bool saveWiFiConfig() {
   return true;
 }
 
-/* ===== 10.16.0: Home Assistant (HTTP REST) ===== */
+/* ===== 10.16.0: Home Assistant (с 2.0.2 транспорт — MQTT) ===== */
 bool cfg_getHaEnabled() { return ConfigManager::getHaEnabled(); }
 void cfg_setHaEnabled(bool v) { ConfigManager::setHaEnabled(v); }
 const char *cfg_getHaToken() { return ConfigManager::getHaToken(); }
 void cfg_setHaToken(const char *t) { ConfigManager::setHaToken(t); }
+
+/* ===== 2.0.2: MQTT (контракт kemper_ha/MqttContract.md) ===== */
+void cfg_mqttCfg(MqttCfg *out) {
+  if (!out) return;
+  *out = ConfigManager::mqtt();
+}
+bool cfg_setMqttField(const char *name, const char *value) {
+  return ConfigManager::setMqttField(name, value);
+}
 
 /* ===== 10.16.3: статический IP STA ===== */
 bool cfg_getStaStatic() { return ConfigManager::getStaStatic(); }
