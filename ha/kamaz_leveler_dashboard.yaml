@@ -1,67 +1,304 @@
-# Kamaz Leveler — пример Lovelace-дашборда (YAML-режим)
-# Требует пакет ha/kamaz_leveler_package.yaml (сущности sensor.kamaz_*).
+# Kamaz Leveler — пример Lovelace-дашборда (YAML-режим) под MQTT-обвязку.
+#
+# Транспорт — MQTT: обращений к HTTP-эндпоинтам платы здесь нет и быть не может
+# (веб-сервера в прошивке нет, порта 80 нет, токена нет).
+#
+# Все сущности создаёт discovery прошивки, дашборд их только показывает:
+#   discovery: homeassistant/<component>/lvl_<линия>/<объект>/config
+#   unique_id = object_id = lvl_<линия>_<объект без ведущего "lvl_">
+#   entity_id = <domain>.lvl_<линия>_<объект без "lvl_">, напр. sensor.lvl_3_angle_x
+#   топики линии: 3 -> kemper/3/lvl/…, 2 -> kemper/2/lvl/…
+#   устройства HA: «Левелер Kamaz» (kemper_lvl_3 / kemper_lvl_2)
+# Поэтому «своя» карточка выбирается линией: id сущности и топик несут уровень
+# линии, карточки линии 3 показывают только lvl_3_*, карточки линии 2 — lvl_2_*.
+#
+# Требуется пакет ha/kamaz_leveler_package.yaml (хелперы ручного управления) и
+# скрипты ha/scripts_kamaz.yaml (кнопки вызывают script.kamaz_* с полем line).
+# Карточка наклона custom:kamaz-tilt — ресурс /local/kamaz-tilt.js (ha/kamaz-tilt.js).
+#
+# Линия 2 — плата ESP32: у неё нет датчика скорости, сухого контакта ресивера и
+# контроля каналов BTS, поэтому в разделе линии 2 нет lvl_speed / lvl_pres_sw /
+# lvl_valve_faults / lvl_speed_enabled / lvl_pres_sw_enabled (их нет и в
+# discovery линии 2).
 title: Kamaz Leveler
 views:
   - title: Уровень
     path: kamaz
     icon: mdi:car
     cards:
+      # ════════════════ Линия 3 (ESP32-S3) ════════════════
+      - type: markdown
+        content: >-
+          ## Линия 3 (ESP32-S3)
+
+          Прошивка линии 3 (ESP32-S3), 38 сущностей, топики `kemper/3/lvl/…`, устройство «Левелер Kamaz»
+          (`kemper_lvl_3`), сущности `lvl_3_*`.
+
+      - type: horizontal-stack
+        cards:
+          - type: custom:kamaz-tilt
+            entity: sensor.lvl_3_angle_x
+            label: Крен
+            max: 10
+          - type: custom:kamaz-tilt
+            entity: sensor.lvl_3_angle_y
+            label: Тангаж
+            max: 10
+
       - type: entities
-        title: Режим и состояние
+        title: Линия 3 — режим и состояние
+        state_color: true
         entities:
-          - sensor.kamaz_mode
-          - sensor.kamaz_state
-          - sensor.kamaz_leveling_stage
-          - sensor.kamaz_errors
-          - binary_sensor.kamaz_moving
-          - binary_sensor.kamaz_mpu_ok
-      - type: gauge
-        name: Угол X
-        entity: sensor.kamaz_angle_x
-        min: -5
-        max: 5
-        severity:
-          green: 0.5
-          yellow: 1.0
-          red: 2.0
-      - type: gauge
-        name: Угол Y
-        entity: sensor.kamaz_angle_y
-        min: -5
-        max: 5
-        severity:
-          green: 0.5
-          yellow: 1.0
-          red: 2.0
-      - type: entities
-        title: Давления, бар
-        entities:
-          - sensor.kamaz_pressure_fl
-          - sensor.kamaz_pressure_fr
-          - sensor.kamaz_pressure_rl
-          - sensor.kamaz_pressure_rr
-          - sensor.kamaz_pressure_master
+          - sensor.lvl_3_mode
+          - sensor.lvl_3_state
+          - sensor.lvl_3_stage
+          - sensor.lvl_3_errors
+          - binary_sensor.lvl_3_moving
+          - binary_sensor.lvl_3_movement_mode
+          - binary_sensor.lvl_3_manual_active
+          - binary_sensor.lvl_3_calibrated
+          - binary_sensor.lvl_3_ota
+
       - type: horizontal-stack
         cards:
           - type: button
             name: АВТО
+            icon: mdi:robot
             tap_action:
               action: perform-action
-              perform_action: rest_command.kamaz_set_auto
+              perform_action: script.kamaz_mode_auto
+              data:
+                line: "3"
           - type: button
             name: РУЧНОЙ
+            icon: mdi:hand-back-right
             tap_action:
               action: perform-action
-              perform_action: rest_command.kamaz_set_manual
+              perform_action: script.kamaz_mode_manual
+              data:
+                line: "3"
           - type: button
             name: СТОП
+            icon: mdi:stop
             tap_action:
               action: perform-action
-              perform_action: rest_command.kamaz_stop_all
+              perform_action: script.kamaz_stop_all
+              data:
+                line: "3"
+          - type: button
+            name: АВАРИЯ
+            icon: mdi:alert-octagon
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_emergency_stop
+              data:
+                line: "3"
+              confirmation:
+                text: >-
+                  Взвести аварийную защёлку линии 3? Сброс — Кн1+Кн4 на плате
+                  (или script.kamaz_reset_errors).
+
       - type: entities
-        title: Диагностика
+        title: Линия 3 — давления, бар
         entities:
-          - sensor.kamaz_heap_free
-          - sensor.kamaz_wifi_rssi
-          - sensor.kamaz_uptime
-          - sensor.kamaz_test_state
+          - sensor.lvl_3_pressure_fl
+          - sensor.lvl_3_pressure_fr
+          - sensor.lvl_3_pressure_rl
+          - sensor.lvl_3_pressure_rr
+          - sensor.lvl_3_master
+          - sensor.lvl_3_temp
+          - sensor.lvl_3_speed
+
+      - type: entities
+        title: Линия 3 — отказы клапанов и ресивер
+        state_color: true
+        entities:
+          - sensor.lvl_3_valve_faults
+          - binary_sensor.lvl_3_pres_sw
+
+      - type: entities
+        title: Линия 3 — настройки на плате (запись в cfg/<поле>/set)
+        entities:
+          - number.lvl_3_pressure_min
+          - number.lvl_3_pressure_max
+          - number.lvl_3_master_low
+          - number.lvl_3_deadband
+          - number.lvl_3_inflate_delay
+          - number.lvl_3_release_delay
+          - number.lvl_3_manual_max
+          - number.lvl_3_niv_count
+          - switch.lvl_3_movement_enabled
+          - switch.lvl_3_speed_enabled
+          - switch.lvl_3_pres_sw_enabled
+          - switch.lvl_3_ha_mqtt
+
+      - type: entities
+        title: Линия 3 — диагностика
+        state_color: true
+        entities:
+          - sensor.lvl_3_heap
+          - sensor.lvl_3_heap_min
+          - sensor.lvl_3_uptime
+          - sensor.lvl_3_wifi_rssi
+          - sensor.lvl_3_wifi_ip
+          - sensor.lvl_3_ota_status
+
+      # ════════════════ Линия 2 (ESP32) ════════════════
+      - type: markdown
+        content: >-
+          ## Линия 2 (ESP32)
+
+          Прошивка линии 2 (ESP32, 2.1.0), 33 сущности, топики `kemper/2/lvl/…`, устройство «Левелер Kamaz»
+          (`kemper_lvl_2`), сущности `lvl_2_*`. Датчика скорости, сухого контакта
+          ресивера и контроля каналов BTS у платы нет — этих сущностей в discovery
+          линии 2 нет.
+
+      - type: horizontal-stack
+        cards:
+          - type: custom:kamaz-tilt
+            entity: sensor.lvl_2_angle_x
+            label: Крен
+            max: 10
+          - type: custom:kamaz-tilt
+            entity: sensor.lvl_2_angle_y
+            label: Тангаж
+            max: 10
+
+      - type: entities
+        title: Линия 2 — режим и состояние
+        state_color: true
+        entities:
+          - sensor.lvl_2_mode
+          - sensor.lvl_2_state
+          - sensor.lvl_2_stage
+          - sensor.lvl_2_errors
+          - binary_sensor.lvl_2_moving
+          - binary_sensor.lvl_2_movement_mode
+          - binary_sensor.lvl_2_manual_active
+          - binary_sensor.lvl_2_calibrated
+          - binary_sensor.lvl_2_ota
+
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: АВТО
+            icon: mdi:robot
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_mode_auto
+              data:
+                line: "2"
+          - type: button
+            name: РУЧНОЙ
+            icon: mdi:hand-back-right
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_mode_manual
+              data:
+                line: "2"
+          - type: button
+            name: СТОП
+            icon: mdi:stop
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_stop_all
+              data:
+                line: "2"
+          - type: button
+            name: АВАРИЯ
+            icon: mdi:alert-octagon
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_emergency_stop
+              data:
+                line: "2"
+              confirmation:
+                text: >-
+                  Взвести аварийную защёлку линии 2? Сброс — Кн1+Кн4 на плате
+                  (или script.kamaz_reset_errors).
+
+      - type: entities
+        title: Линия 2 — давления, бар
+        entities:
+          - sensor.lvl_2_pressure_fl
+          - sensor.lvl_2_pressure_fr
+          - sensor.lvl_2_pressure_rl
+          - sensor.lvl_2_pressure_rr
+          - sensor.lvl_2_master
+          - sensor.lvl_2_temp
+
+      - type: entities
+        title: Линия 2 — настройки на плате (запись в cfg/<поле>/set)
+        entities:
+          - number.lvl_2_pressure_min
+          - number.lvl_2_pressure_max
+          - number.lvl_2_master_low
+          - number.lvl_2_deadband
+          - number.lvl_2_inflate_delay
+          - number.lvl_2_release_delay
+          - number.lvl_2_manual_max
+          - number.lvl_2_niv_count
+          - switch.lvl_2_movement_enabled
+          - switch.lvl_2_ha_mqtt
+
+      - type: entities
+        title: Линия 2 — диагностика
+        state_color: true
+        entities:
+          - sensor.lvl_2_heap
+          - sensor.lvl_2_heap_min
+          - sensor.lvl_2_uptime
+          - sensor.lvl_2_wifi_rssi
+          - sensor.lvl_2_wifi_ip
+          - sensor.lvl_2_ota_status
+
+      # ════════════════ Ручное управление (обе линии) ════════════════
+      - type: markdown
+        content: >-
+          ## Ручное управление
+
+          Хелперы ниже — параметры команд: подушка, направление, длительность.
+          Импульс уходит в топик `kemper/<линия>/lvl/cmd/manual` с уникальным `id`,
+          ответ — в `…/lvl/ack` (виден в логе MQTT и в автоматизациях).
+
+      - type: entities
+        title: Параметры ручных команд (пакет)
+        entities:
+          - input_select.kamaz_manual_pad
+          - input_boolean.kamaz_manual_inflate
+          - input_number.kamaz_pulse_sec
+
+      - type: horizontal-stack
+        cards:
+          - type: button
+            name: Импульс Л3
+            icon: mdi:flash
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_pulse
+              data:
+                line: "3"
+          - type: button
+            name: Импульс Л2
+            icon: mdi:flash
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_pulse
+              data:
+                line: "2"
+          - type: button
+            name: Сброс ошибок по линии
+            icon: mdi:backup-restore
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_reset_errors
+              data:
+                line: "3"
+          - type: button
+            name: Сохранить конфиг
+            icon: mdi:content-save
+            tap_action:
+              action: perform-action
+              perform_action: script.kamaz_save_config
+              data:
+                line: "3"

@@ -1,279 +1,75 @@
-# Kamaz Leveler — пакет для Home Assistant (HTTP REST, прошивка 10.16.0+)
+# Kamaz Leveler — пакет Home Assistant (MQTT) для прошивок 3.3.0 (ESP32-S3) и 2.0.2 (ESP32)
 #
-# 1. /config/packages/kamaz_leveler.yaml
-# 2. configuration.yaml:  homeassistant: packages: !include_dir_named packages
-# 3. IP устройства: 192.168.0.204 (статический, прошивка 10.16.3+)
-# 4. Токен: в secrets.yaml  kamaz_token: "<токен>"  (задаётся на устройстве: HA TOKEN <стр>)
+# ТРАНСПОРТ — MQTT. У прошивки нет веб-сервера: ни HTTP-обработчиков, ни токена в
+# заголовке. Состояние и настройки публикует discovery (retained), команды уходят
+# в kemper/<линия>/lvl/cmd/<команда> через mqtt.publish (ha/scripts_kamaz.yaml).
+#
+# Источник истины — КОД ПРОШИВКИ, не этот файл:
+#   kamaz_3_3_0_fr_adafruiti_OTA_NM/mqtt_contract.h   шаблоны топиков
+#   kamaz_3_3_0_fr_adafruiti_OTA_NM/mqtt_disco.cpp    сущности discovery (kEnt)
+#   kamaz_3_3_0_fr_adafruiti_OTA_NM/mqtt_cfg.cpp      поля cfg (kFields)
+#   kamaz_3_3_0_fr_adafruiti_OTA_NM/mqtt_client.cpp   команды (handleCmd), ack, LWT
+# Сверка этой обвязки с прошивкой:  python ha/check_api_paths.py
+#
+# УСТАНОВКА:
+#   1. HA: интеграция MQTT на тот же брокер, что у платы.
+#   2. Плата: меню «HA MQTT» = вкл; параметры брокера с консоли (веб-форм у платы нет):
+#      HA HOST <ip>   HA PORT <1883>   HA USER <строка>   HA PASS <строка>
+#      HA PREFIX <kemper>   HA STATUS
+#   3. Этот файл -> /config/packages/, в configuration.yaml:
+#      homeassistant:
+#        packages: !include_dir_named packages
+#   4. Скрипты команд -> /config/scripts.yaml (файл ha/scripts_kamaz.yaml).
+#
+# СУЩНОСТИ ЗДЕСЬ НЕ ОБЪЯВЛЯЮТСЯ — их создаёт discovery, он же ведёт доступность по
+# LWT (avail=online/offline, availability_mode=all). Пакет ОДИН на две линии:
+# линии различаются уровнем топика (kemper/3/lvl и kemper/2/lvl), идентификатором
+# устройства (kemper_lvl_3 / kemper_lvl_2) и префиксом id сущностей:
+#   discovery: homeassistant/<component>/lvl_<линия>/<объект>/config
+#   unique_id = object_id = lvl_<линия>_<объект без ведущего "lvl_">
+#     -> entity_id = <domain>.lvl_<линия>_<объект без "lvl_">, напр. sensor.lvl_3_angle_x
+#   одно устройство HA «Левелер Kamaz» на линию.
+#
+# Что пакет ожидает от discovery (полный список — массив kEnt в mqtt_disco.cpp):
+#   линия 3 (ESP32-S3) — 38 сущностей:
+#     sensor.lvl_3_{angle_x,angle_y,mode,state,pressure_fl,pressure_fr,pressure_rl,
+#       pressure_rr,master,temp,speed,stage,errors,uptime,heap,heap_min,wifi_rssi,
+#       wifi_ip,valve_faults,ota_status}
+#     binary_sensor.lvl_3_{moving,movement_mode,manual_active,calibrated,pres_sw,ota}
+#     number.lvl_3_{pressure_min,pressure_max,master_low,deadband,inflate_delay,
+#       release_delay,manual_max,niv_count}
+#     switch.lvl_3_{movement_enabled,speed_enabled,pres_sw_enabled,ha_mqtt}
+#   линия 2 (ESP32) — 33 сущности: то же с lvl_2_*, но БЕЗ датчика скорости, сухого
+#     контакта ресивера и контроля каналов BTS — у платы 2.x нет lvl_speed,
+#     lvl_pres_sw, lvl_valve_faults, lvl_speed_enabled, lvl_pres_sw_enabled.
+#
+# НАСТРОЙКИ: каждое поле cfg — это retained cfg/<поле>, поэтому discovery создаёт
+# number.*/switch.*, которые пишут прямо в cfg/<поле>/set. Дублировать настройки
+# хелперами и кнопкой «Применить» больше не нужно и нельзя: из HA записываются
+# только поля kFields (mqtt_cfg.cpp), остальное правится с консоли платы.
+# Хелперы ниже — ПАРАМЕТРЫ команд ручного управления, их читают скрипты.
 
-rest:
-  - resource: "http://192.168.0.204/api/state"
-    scan_interval: 5
-    headers:
-      X-Api-Key: !secret kamaz_token
-    sensor:
-      - name: "Kamaz mode"
-        value_template: "{{ value_json.mode }}"
-        icon: mdi:car-cruise-control
-      - name: "Kamaz state"
-        value_template: "{{ value_json.state }}"
-      - name: "Kamaz angle X"
-        unit_of_measurement: "°"
-        value_template: "{{ value_json.angles.x | round(2) }}"
-      - name: "Kamaz angle Y"
-        unit_of_measurement: "°"
-        value_template: "{{ value_json.angles.y | round(2) }}"
-      - name: "Kamaz temperature"
-        unit_of_measurement: "°C"
-        value_template: "{{ value_json.temperature_c | round(1) }}"
-        device_class: temperature
-      - name: "Kamaz pressure FL"
-        unit_of_measurement: "bar"
-        value_template: "{{ value_json.pressure.fl | round(2) }}"
-      - name: "Kamaz pressure FR"
-        unit_of_measurement: "bar"
-        value_template: "{{ value_json.pressure.fr | round(2) }}"
-      - name: "Kamaz pressure RL"
-        unit_of_measurement: "bar"
-        value_template: "{{ value_json.pressure.rl | round(2) }}"
-      - name: "Kamaz pressure RR"
-        unit_of_measurement: "bar"
-        value_template: "{{ value_json.pressure.rr | round(2) }}"
-      - name: "Kamaz pressure master"
-        unit_of_measurement: "bar"
-        value_template: "{{ value_json.pressure.master | round(2) }}"
-      - name: "Kamaz leveling stage"
-        value_template: "{{ value_json.leveling.stage }}"
-      - name: "Kamaz errors"
-        value_template: "{{ value_json.errors.count }}"
-      - name: "Kamaz heap free"
-        unit_of_measurement: "B"
-        value_template: "{{ value_json.system.heap_free }}"
-      - name: "Kamaz WiFi RSSI"
-        unit_of_measurement: "dBm"
-        value_template: "{{ value_json.wifi.rssi }}"
-        device_class: signal_strength
-      - name: "Kamaz uptime"
-        unit_of_measurement: "s"
-        value_template: "{{ value_json.uptime_s }}"
-      - name: "Kamaz test state"
-        value_template: "{{ value_json.test_state }}"
-    binary_sensor:
-      - name: "Kamaz moving"
-        value_template: "{{ value_json.moving }}"
-      - name: "Kamaz MPU ok"
-        value_template: "{{ value_json.mpu_ok }}"
-        device_class: connectivity
-      - name: "Kamaz OTA in progress"
-        value_template: "{{ value_json.ota.in_progress }}"
-        device_class: running
+input_select:
+  kamaz_manual_pad:
+    name: "Kamaz: подушка ручного управления"
+    icon: mdi:car-brake-alert
+    options:
+      - fl
+      - fr
+      - rl
+      - rr
 
-  - resource: "http://192.168.0.204/api/config"
-    scan_interval: 60
-    headers:
-      X-Api-Key: !secret kamaz_token
-    sensor:
-      - name: "Kamaz config"
-        value_template: "v{{ value_json.formatVersion }}"
-        json_attributes:
-          - pressureMin
-          - pressureMax
-          - masterLowBar
-          - tiltThresholdX
-          - tiltThresholdY
-          - nivCount
-          - timeInterval
-          - inflateDelay
-          - releaseDelay
-          - manualMaxTimeSec
-          - masterCheckSec
-          - pressureDeadband
-          - pressureStabilizeMs
-          - pressureIdleMin
-          - coarseZoneRatio
-          - fineZoneRatio
-          - worseningRatio
-          - stableThresholdDeg
-          - movementEnabled
-          - movementPressureFront
-          - movementPressureRear
-          - movementDurationSec
-          - movementSettleSec
-          - movementCheckSec
-          - movementTolerance
-          - parkingPressureBar
-          - gyroThreshold
-          - gyroBumpThreshold
-          - accelThreshold
-          - imuMotionDet
-          - backlightOffMin
-          - frameMs
-          - redrawAngleThr
-          - redrawPressureThr
-          - haEnabled
-          - staStatic
-          - staIp
-          - staGw
-          - staMask
-          - staDns
-
-# ── Хелперы для всплывающей панели настроек ──
 input_boolean:
-  kamaz_settings_open:
-    name: "Kamaz: настройки открыты"
-    icon: mdi:cog
+  kamaz_manual_inflate:
+    name: "Kamaz: накачивать в ручной команде"
+    icon: mdi:arrow-up-bold
 
 input_number:
-  kamaz_pressure_min:
-    name: "Kamaz P min, бар"
-    min: 0.1
-    max: 5
-    step: 0.1
-    initial: 1.0
-  kamaz_pressure_max:
-    name: "Kamaz P max, бар"
-    min: 1
-    max: 8
-    step: 0.1
-    initial: 7.0
-  kamaz_tilt_x:
-    name: "Kamaz наклон X, °"
-    min: 0
-    max: 5
-    step: 0.1
-    initial: 0.5
-  kamaz_tilt_y:
-    name: "Kamaz наклон Y, °"
-    min: 0
-    max: 5
-    step: 0.1
-    initial: 0.5
-  kamaz_niv_count:
-    name: "Kamaz попыток/час"
-    min: 1
-    max: 20
-    step: 1
-    initial: 5
-  kamaz_interval_min:
-    name: "Kamaz интервал, мин"
-    min: 1
-    max: 60
-    step: 1
-    initial: 5
-  kamaz_inflate_sec:
-    name: "Kamaz накачка, с"
-    min: 1
-    max: 10
-    step: 1
-    initial: 4
-  kamaz_release_sec:
-    name: "Kamaz сброс, с"
-    min: 1
-    max: 10
-    step: 1
-    initial: 7
-  kamaz_manual_max_sec:
-    name: "Kamaz ручное макс, с"
-    min: 1
-    max: 30
-    step: 1
-    initial: 10
-  kamaz_deadband:
-    name: "Kamaz мёртвая зона, бар"
-    min: 0.05
-    max: 0.5
-    step: 0.05
-    initial: 0.2
   kamaz_pulse_sec:
-    name: "Kamaz импульс, с"
+    name: "Kamaz: длительность импульса, с"
+    icon: mdi:timer-outline
     min: 0.2
     max: 10
     step: 0.2
-    initial: 2.0
-
-# ── Команды ──
-rest_command:
-  kamaz_set_auto:
-    url: "http://192.168.0.204/api/mode"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"mode":"auto"}'
-
-  kamaz_set_manual:
-    url: "http://192.168.0.204/api/mode"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"mode":"manual"}'
-
-  kamaz_manual_start:
-    url: "http://192.168.0.204/api/manual"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"start","pad":"{{ pad }}","inflate":{{ inflate }}}'
-
-  kamaz_manual_stop:
-    url: "http://192.168.0.204/api/manual"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"stop"}'
-
-  kamaz_pulse:
-    url: "http://192.168.0.204/api/manual"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"pulse","pad":"{{ pad }}","inflate":{{ inflate }},"seconds":{{ seconds | default(2) }}}'
-
-  kamaz_stop_all:
-    url: "http://192.168.0.204/api/action"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"stop_all"}'
-
-  kamaz_reset_errors:
-    url: "http://192.168.0.204/api/action"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"reset_errors"}'
-
-  kamaz_save_config:
-    url: "http://192.168.0.204/api/action"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: '{"action":"save"}'
-
-  kamaz_apply_settings:
-    url: "http://192.168.0.204/api/config"
-    method: POST
-    headers:
-      X-Api-Key: !secret kamaz_token
-    content_type: "application/json"
-    payload: >-
-      {"pressureMin": {{ states('input_number.kamaz_pressure_min') | float }},
-      "pressureMax": {{ states('input_number.kamaz_pressure_max') | float }},
-      "tiltThresholdX": {{ states('input_number.kamaz_tilt_x') | float }},
-      "tiltThresholdY": {{ states('input_number.kamaz_tilt_y') | float }},
-      "nivCount": {{ states('input_number.kamaz_niv_count') | int }},
-      "timeInterval": {{ states('input_number.kamaz_interval_min') | int }},
-      "inflateDelay": {{ states('input_number.kamaz_inflate_sec') | int }},
-      "releaseDelay": {{ states('input_number.kamaz_release_sec') | int }},
-      "manualMaxTimeSec": {{ states('input_number.kamaz_manual_max_sec') | int }},
-      "pressureDeadband": {{ states('input_number.kamaz_deadband') | float }}}
-
-# Скрипты намеренно НЕ определены здесь: в configuration.yaml уже есть
-#   script: !include scripts.yaml
-# и пакет с собственным `script:` даёт конфликт домена.
+    initial: 2
+    unit_of_measurement: s

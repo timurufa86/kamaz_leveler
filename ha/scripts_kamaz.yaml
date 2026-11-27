@@ -1,15 +1,328 @@
-# Kamaz Leveler — вспомогательный скрипт HA (добавьте в /config/scripts.yaml)
+# Kamaz Leveler — скрипты Home Assistant (MQTT). Скопировать в /config/scripts.yaml
+# и перезагрузить скрипты (Разработчик → Скрипты). Хелперы — в
+# ha/kamaz_leveler_package.yaml, карточки — в ha/kamaz_leveler_dashboard.yaml.
 #
-# Переключение АВТО/РУЧНОЙ одной кнопкой: смотрит текущий режим и вызывает
-# соответствующий rest_command из пакета kamaz_leveler_package.yaml.
+# У прошивки нет веб-сервера: команды уходят через mqtt.publish.
+#   топик:   kemper/<линия>/lvl/cmd/<команда>       (retain: false, qos: 1)
+#   payload: JSON с ОБЯЗАТЕЛЬНЫМ полем id — mqtt_client.cpp:handleCmd отвергает
+#            команду без id (ack: err=badarg) и игнорирует повтор того же id
+#            (дедуп QoS 1). Поэтому id = метка времени + случайное число.
+#   ответ:   kemper/<линия>/lvl/ack
+#            {"id":"…","ok":true,"err":null,"data":{…}}
+#            {"id":"…","ok":false,"err":"busy|limits|moving|pressure|badarg|unsupported","data":{…}}
+#
+# Команды (mqtt_client.cpp:handleCmd): manual, mode, action, save_config, restart.
+# Имена action (ha_api.cpp:haActionCommand): reset_errors, stop_all, emergency_stop,
+# save, restart. Значения mode: auto | manual. Подушки (parsePad): fl, fr, rl, rr.
+# Поля cfg, разрешённые к записи (mqtt_cfg.cpp:kFields) — см. selector в kamaz_cfg_set.
+#
+# Все скрипты принимают поле line: "3" (по умолчанию) или "2".
+
 kamaz_mode_toggle:
   alias: "Kamaz: переключить АВТО/РУЧНОЙ"
   icon: mdi:swap-horizontal
   mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
   sequence:
+    - variables:
+        kamaz_line: "{{ line | default('3') }}"
     - choose:
-        - conditions: "{{ is_state('sensor.kamaz_mode', 'AUTO') }}"
+        - conditions: "{{ is_state('sensor.lvl_' ~ kamaz_line ~ '_lvl_mode', 'AUTO') }}"
           sequence:
-            - action: rest_command.kamaz_set_manual
+            - action: script.kamaz_mode_manual
+              data:
+                line: "{{ kamaz_line }}"
       default:
-        - action: rest_command.kamaz_set_auto
+        - action: script.kamaz_mode_auto
+          data:
+            line: "{{ kamaz_line }}"
+
+kamaz_mode_auto:
+  alias: "Kamaz: режим АВТО"
+  icon: mdi:robot
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/mode"
+        payload: "{{ {'id': cmd_id, 'mode': 'auto'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_mode_manual:
+  alias: "Kamaz: режим РУЧНОЙ"
+  icon: mdi:hand-back-right
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/mode"
+        payload: "{{ {'id': cmd_id, 'mode': 'manual'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_manual_start:
+  alias: "Kamaz: ручная операция СТАРТ"
+  icon: mdi:play
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+    pad:
+      description: "Подушка; пусто — значение хелпера kamaz_manual_pad"
+      selector:
+        select:
+          options:
+            - fl
+            - fr
+            - rl
+            - rr
+    inflate:
+      description: "Накачивать (true) или стравливать (false); пусто — хелпер"
+      selector:
+        boolean:
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+        cmd_pad: "{{ pad | default(states('input_select.kamaz_manual_pad')) }}"
+        cmd_inflate: "{{ inflate if inflate is defined else is_state('input_boolean.kamaz_manual_inflate', 'on') }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/manual"
+        payload: "{{ {'id': cmd_id, 'action': 'start', 'pad': cmd_pad, 'inflate': cmd_inflate | bool} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_manual_stop:
+  alias: "Kamaz: ручная операция СТОП"
+  icon: mdi:stop
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/manual"
+        payload: "{{ {'id': cmd_id, 'action': 'stop'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_pulse:
+  alias: "Kamaz: импульс на подушку"
+  icon: mdi:flash
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+    pad:
+      description: "Подушка; пусто — значение хелпера kamaz_manual_pad"
+      selector:
+        select:
+          options:
+            - fl
+            - fr
+            - rl
+            - rr
+    inflate:
+      description: "Накачивать (true) или стравливать (false); пусто — хелпер"
+      selector:
+        boolean:
+    seconds:
+      description: "Длительность; пусто — хелпер kamaz_pulse_sec"
+      selector:
+        number:
+          min: 0.2
+          max: 10
+          step: 0.2
+          unit_of_measurement: s
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+        cmd_pad: "{{ pad | default(states('input_select.kamaz_manual_pad')) }}"
+        cmd_inflate: "{{ inflate if inflate is defined else is_state('input_boolean.kamaz_manual_inflate', 'on') }}"
+        cmd_secs: "{{ (seconds | float) if seconds is defined else (states('input_number.kamaz_pulse_sec') | float) }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/manual"
+        payload: "{{ {'id': cmd_id, 'action': 'pulse', 'pad': cmd_pad, 'inflate': cmd_inflate | bool, 'seconds': cmd_secs} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_stop_all:
+  alias: "Kamaz: закрыть все клапаны"
+  icon: mdi:valve-closed
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/action"
+        payload: "{{ {'id': cmd_id, 'action': 'stop_all'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_emergency_stop:
+  alias: "Kamaz: аварийный стоп"
+  icon: mdi:alert-octagon
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/action"
+        payload: "{{ {'id': cmd_id, 'action': 'emergency_stop'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_reset_errors:
+  alias: "Kamaz: сбросить ошибки"
+  icon: mdi:backup-restore
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/action"
+        payload: "{{ {'id': cmd_id, 'action': 'reset_errors'} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_save_config:
+  alias: "Kamaz: сохранить настройки на флеш"
+  icon: mdi:content-save
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/save_config"
+        payload: "{{ {'id': cmd_id} | to_json }}"
+        qos: 1
+        retain: false
+
+kamaz_restart:
+  alias: "Kamaz: перезагрузить плату"
+  icon: mdi:restart
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cmd/restart"
+        payload: "{{ {'id': cmd_id} | to_json }}"
+        qos: 1
+        retain: false
+
+# Запись одного поля настроек. Диапазоны проверяет прошивка
+# (ConfigManager::applyJsonObject): отклонённое значение вернёт ack с err=badarg
+# и полем data.bad, retained cfg/<поле> при этом не изменится.
+# Кнопки в дашборде удобнее: discovery уже даёт number.*/switch.* для этих полей.
+kamaz_cfg_set:
+  alias: "Kamaz: записать настройку"
+  icon: mdi:tune
+  mode: single
+  fields:
+    line:
+      description: "Линия прошивки: 3 или 2"
+      example: "3"
+      default: "3"
+    field:
+      description: "Поле cfg: только те, что есть у ОБЕИХ линий (kFields в mqtt_cfg.cpp).
+        speedEnabled и presSwEnabled есть лишь у линии 3 — их пишут discovery-переключатели
+        switch.lvl_3_speed_enabled и switch.lvl_3_pres_sw_enabled."
+      required: true
+      example: pressureMin
+      selector:
+        select:
+          options:
+            - pressureMin
+            - pressureMax
+            - masterLowBar
+            - pressureDeadband
+            - inflateDelay
+            - releaseDelay
+            - manualMaxTimeSec
+            - nivCount
+            - movementEnabled
+            - haEnabled
+    value:
+      description: "Новое значение: число или true/false"
+      required: true
+      example: "1.2"
+  sequence:
+    - variables:
+        base: "kemper/{{ line | default('3') }}/lvl"
+        cmd_id: "{{ as_timestamp(now()) | int }}-{{ range(1, 99999) | random }}"
+    - action: mqtt.publish
+      data:
+        topic: "{{ base }}/cfg/{{ field }}/set"
+        payload: "{{ {'id': cmd_id, 'value': value} | to_json }}"
+        qos: 1
+        retain: false
