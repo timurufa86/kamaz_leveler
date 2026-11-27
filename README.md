@@ -1,16 +1,21 @@
 # Kamaz-Leveler
 
-Прошивка системы выравнивания пневмоподвески (ESP32 + FreeRTOS + GitHub OTA).
+Прошивка системы выравнивания пневмоподвески (ESP32 / ESP32-S3 + FreeRTOS + GitHub OTA).
 
-- Базовая ветка разработки: **`2.x`** (старая линия; новая — `3.0.0`)
-- Скетч старой линии: `kamaz_2_0_0_fr_adafruiti_OTA_NM/` (ESP32 classic, плата v2)
-- Скетч новой линии: `kamaz_3_3_0_fr_adafruiti_OTA_NM/` (ESP32-S3, плата v3)
+- Две долгоживущие ветки: **`2.0.2`** (линия 2, ESP32 classic) и **`3.3.0`** (линия 3, ESP32-S3).
+  Теги: `v2.0.2`, `v3.3.0`.
+- Скетч линии 2: `kamaz_2_0_2_fr_adafruiti_OTA_NM/` — `V 2.0.2` (плата v2, ESP32 classic).
+- Скетч линии 3: `kamaz_3_3_0_fr_adafruiti_OTA_NM/` — `V 3.4.0` (плата v3, ESP32-S3; MQTT вместо HTTP).
 - Репозиторий: https://github.com/timurufa86/kamaz_leveler
 
 ## Аппаратная часть (PCB)
 
-Проект платы (KiCad 10, 2 слоя, корпус 15-8) лежит в [`hardware/`](hardware/README.md).
-Там же — документация, рендеры, производственные файлы и скрипты экспорта.
+В проекте **одна плата** — [`hardware/variants/esp32s3_ruichi158`](hardware/variants/esp32s3_ruichi158):
+60×85,5 мм, ESP32-S3-DevKitC-1 (N16R8), корпус RUICH 15-8, KiCad 10, 2 слоя.
+Платы 104×54 (база/A/B) и 83×58 из проекта выведены.
+
+Документация, рендеры, производственные файлы и скрипты экспорта — в [`hardware/`](hardware/README.md),
+карта пинов v3 — `hardware/docs/CHECKUP_v3.md`.
 
 ## Toolchain
 
@@ -25,20 +30,29 @@
 библиотеки берутся из `C:\my\libraries`.
 
 ```powershell
-# Компиляция (экспортирует *.bin в build/esp32.esp32.esp32/)
-./build.cmd
+# Линия 2 (ESP32 classic, плата v2) — kamaz_2_0_2_fr_adafruiti_OTA_NM
+./build.cmd            # компиляция
+./build.cmd COM5       # компиляция + прошивка на подключённую плату
 
-# Компиляция + прошивка на подключённую плату
-./build.cmd COM5
+# Линия 3 (ESP32-S3, плата v3) — kamaz_3_3_0_fr_adafruiti_OTA_NM
+./build_3_3_0.cmd
+./build_3_3_0.cmd COM5
 ```
 
 Или напрямую:
 
 ```powershell
+# линия 2
 arduino-cli compile --config-file arduino-cli.yaml `
   -b "esp32:esp32:esp32:PartitionScheme=custom,FlashSize=4M" --warnings none --export-binaries `
   --build-property compiler.c.elf.extra_flags=-Wl,--allow-multiple-definition `
-  kamaz_2_0_0_fr_adafruiti_OTA_NM
+  kamaz_2_0_2_fr_adafruiti_OTA_NM
+
+# линия 3
+arduino-cli compile --config-file arduino-cli.yaml `
+  -b "esp32:esp32:esp32s3:PartitionScheme=custom,FlashSize=16M,PSRAM=opi" --warnings none --export-binaries `
+  --build-property compiler.c.elf.extra_flags=-Wl,--allow-multiple-definition `
+  kamaz_3_3_0_fr_adafruiti_OTA_NM
 ```
 
 > `--warnings none` обязателен: библиотека GEM 1.8.1 содержит функцию без
@@ -55,11 +69,11 @@ arduino-cli compile --config-file arduino-cli.yaml `
 > Без флага сборка падает на этапе линковки с `multiple definition of
 > 'u8g2_font_...'`.
 
-## Карта флеша (4 МБ, своя таблица разделов)
+## Карта флеша линии 2 (4 МБ, своя таблица разделов)
 
-Плата оснащена **4 МБ** флеш-памяти. Штатные OTA-слоты ядра (1.25 МБ) малы
-для скетча (~1.6 МБ), поэтому используется **своя схема разделов**
-(`kamaz_2_0_0_fr_adafruiti_OTA_NM/partitions.csv`, `PartitionScheme=custom`):
+Плата v2 оснащена **4 МБ** флеш-памяти. Штатные OTA-слоты ядра (1.25 МБ) малы
+для скетча (~1.42 МБ), поэтому используется **своя схема разделов**
+(`kamaz_2_0_2_fr_adafruiti_OTA_NM/partitions.csv`, `PartitionScheme=custom`):
 
 | Раздел | Смещение | Размер | Назначение |
 |---|---|---|---|
@@ -70,12 +84,12 @@ arduino-cli compile --config-file arduino-cli.yaml `
 | `spiffs` | 0x390000 | 384 КБ | LittleFS (`/config.txt`) |
 | `coredump` | 0x3F0000 | 64 КБ | дамп при сбое |
 
-Скетч ~1.6 МБ занимает ~87% слота; запас роста ~230 КБ на слот.
+Скетч ~1.42 МБ занимает ~81% слота; запас роста ~320 КБ на слот.
 
 > ⚠️ **Смена карты флеша требует разовой прошивки по USB** (bootloader +
 > partitions + app). OTA с прежней 16-мегабайтной схемы разделы НЕ переносит.
 
-## Карта флеша (16 МБ, своя таблица разделов) — линия 3.0.0
+## Карта флеша линии 3 (16 МБ, своя таблица разделов)
 
 Плата v3 (ESP32-S3) оснащена **16 МБ** флеш-памяти. Штатная схема
 `PartitionScheme=default_8MB` содержит **один** слот приложения, поэтому OTA на
@@ -103,8 +117,8 @@ arduino-cli compile --config-file arduino-cli.yaml `
 одном репозитории, поэтому устройство фильтрует релизы по **MAJOR** из своего
 `VERSION` (`ota_list.cpp`, `releaseMatchesLocalMajor`): релиз с другим MAJOR или
 непарсящимся тегом пропускается с логом
-`[OTA] skip release v3.0.0 (major 3 != 2)`. Устройство 2.0.0 никогда не
-поставит образ 3.0.0 (ESP32-S3) и наоборот.
+`[OTA] skip release v3.3.0 (major 3 != 2)`. Устройство линии 2 (V 2.0.2) никогда
+не поставит образ линии 3 (ESP32-S3) и наоборот. MAJOR — это и есть линия: 2 или 3.
 
 ## Используемые библиотеки
 
@@ -124,10 +138,13 @@ arduino-cli compile --config-file arduino-cli.yaml `
 | U8g2_for_Adafruit_GFX | 1.8.0 |
 | U8g2 (только как источник шрифтов, напрямую не подключается) | 2.36.19 |
 
-## Настройки и сервис (8.8.0)
+## Настройки и сервис
 
-Новые параметры меню (все сохраняются в `/config.txt`, формат **3**, и подгружаются
-при старте; старые `config.txt` форматов 1–2 читаются, новые поля = значения по умолчанию):
+Формат конфига (`CONFIG_FORMAT_VERSION`) сейчас: **14** в линии 3
+(`kamaz_3_3_0_fr_adafruiti_OTA_NM/config_manager.h`) и **12** в линии 2
+(`kamaz_2_0_2_fr_adafruiti_OTA_NM/config_manager.h`). Файл — `/config.txt`;
+старый файл читается с умолчаниями для новых полей, файл новее прошивки
+отвергается. Параметры меню сохраняются в него и подгружаются при старте:
 
 | Раздел меню | Пункты | Значение по умолчанию |
 |---|---|---|
@@ -162,7 +179,10 @@ arduino-cli compile --config-file arduino-cli.yaml `
 - **Гашение подсветки** — по бездействию N минут (`Дисплей → Гасить,мин`);
   первое нажатие только включает подсветку и не выполняет действие.
 
-## Визуализация: экран ДВИЖЕНИЯ (8.9.0)
+> Нумерация версий 8.x…10.x ниже — **история линии 2** (нумерация 10.x
+> относится к линии 2.x; линия 3 начинается с 3.0.0). Актуальные версии — в шапке файла.
+
+## Визуализация: экран ДВИЖЕНИЯ
 
 В режиме ДВИЖЕНИЯ главный экран автоматически сменяется отдельным «экраном движения»:
 
@@ -187,8 +207,9 @@ arduino-cli compile --config-file arduino-cli.yaml `
   (GPIO13 + GPIO17, 2 с); он обрабатывается первым и подавляет открытие меню.
 - В меню: Кн1/Кн2 — навигация, Кн3 — ОК, Кн4 — назад (пункт «Назад» создаёт GEM для
   подстраниц), Кн5 — сохранить и выйти. Подсказка дублируется в шапке меню.
-- Раздел **«Обновления»**: проверка GitHub, список до 3 релизов
-  (`/releases?per_page=3`), карточка релиза (дата, размер, статус, SHA-256),
+- Раздел **«Обновления»**: проверка GitHub, список до 10 релизов
+  (`/releases?per_page=10` — иначе линия «слепнет», когда сверху релизы соседней),
+  карточка релиза (дата, размер, статус, SHA-256),
   установка последней или выбранной версии, режим ArduinoOTA (Wi-Fi).
 - Экран прогресса обновления показывается в любом режиме, шапка «ОБНОВЛЕНИЕ»,
   крупный процент и предупреждение «Не выключайте питание».
@@ -197,24 +218,63 @@ arduino-cli compile --config-file arduino-cli.yaml `
 - Страница «Информация» в меню — живая: версия, режим, MPU, давление в магистрали,
   Wi-Fi (SSID/RSSI), аптайм и свободная RAM, число активных ошибок.
 
-## Home Assistant (10.16.0)
+## Home Assistant по MQTT (V 3.4.0; линия 2 — V 2.0.2)
 
-Интеграция по **HTTP REST**, включается в меню **Система → Дом (HA)**. Брокер не
-нужен: устройство поднимает сервер на порту 80.
+**MQTT — единственный сетевой канал данных.** HTTP-сервера в прошивке нет:
+класс веб-сервера ядра, таблица маршрутов, корневая HTML-страница и JSON-помощники
+удалены. Включается пунктом **«HA MQTT»** в меню «Дом (HA)»; брокер задаётся с
+консоли: `HA HOST <ip>`, `HA PORT <n>`, `HA USER`, `HA PASS`, `HA PREFIX`, `HA STATUS`.
 
-- `GET /api/state` — вся телеметрия; `GET /api/config` — все настройки;
-  `POST /api/config` — безопасное подмножество; `POST /api/mode` — АВТО/РУЧНОЙ;
-  `POST /api/manual` — start/stop/pulse; `POST /api/action` — reset/save/stop/restart.
-- Необязательный токен `X-Api-Key` (Serial: `HA TOKEN <стр>`).
-- Готовые файлы: `ha/kamaz_leveler_package.yaml`, `ha/kamaz_leveler_dashboard.yaml`,
-  инструкция — `docs/HA_INTEGRATION.md`.
-- На время OTA сервер останавливается (освобождает сокеты/кучу) и поднимается после.
+### Схема топиков
+
+`kemper/<линия>/<узел>/<лист>`, где **линия = MAJOR прошивки** (3 или 2),
+**узел** для левелера — `lvl`, лист — `state`, `avail`, `event`, `meta`, `ack`,
+`cmd/<имя>`, `cfg/<поле>` (запись — `cfg/<поле>/set`).
+
+| Лист | Назначение |
+|---|---|
+| `state` | вся телеметрия одним JSON; бюджет тела — `KEMPER_STATE_MAX` = **6144 Б** |
+| `avail` | `online`/`offline`, retained; **LWT** брокера публикует `offline`, если узел пропал без DISCONNECT |
+| `meta` | карточка узла (версия, линия, список сущностей) |
+| `event` | события (переходы режима, аварии) |
+| `ack` | подтверждение команды: `{"id","ok","err","data"}`, `err` — короткий код (busy/limits/moving/pressure/badarg/unsupported) |
+| `cmd/mode` | `auto` / `manual` — переключение АВТО / РУЧНОЙ |
+| `cmd/manual` | `start` / `stop` / `pulse` — ручная операция |
+| `cmd/action` | `reset` / `save` / `stop` / `restart` — служебные действия |
+| `cmd/save_config`, `cmd/restart` | сохранить конфиг / перезагрузка |
+| `cfg/<поле>` / `cfg/<поле>/set` | чтение retained-значения настройки / запись нового значения |
+
+### Discovery
+
+- Discovery-узел — `lvl_<линия>` (`lvl_3`, `lvl_2`), топик
+  `homeassistant/<component>/lvl_<линия>/<объект>/config`, retained.
+- `unique_id` = `object_id` = `lvl_<линия>_<объект>` (например `lvl_3_angle_x`).
+- `device.identifiers` = `kemper_lvl_<линия>` — две линии и несколько устройств в
+  одном брокере не склеиваются в одно устройство.
+- Исчезнувшие сущности гасятся (пустой retained-конфиг) при смене набора полей.
+
+Токены/ключи доступа не используются: авторизация — учётные данные брокера.
+
+### Две линии в одном брокере
+
+Линия стоит отдельным уровнем топика, поэтому подписка (или ACL брокера) различает
+прошивки линии 2 и линии 3 без разбора payload: `kemper/3/lvl/state` и
+`kemper/2/lvl/state`. Пакет HA и инструкция: `ha/`, `docs/HA_INTEGRATION.md`.
+
+> На время OTA MQTT останавливается (освобождает сокеты/кучу) и поднимается после.
+
+> **Расхождение (зафиксировано, правит FW):** в линии 2 (`kamaz_2_0_2`,
+> `mqtt_contract.h`) уровень линии в топике ещё не введён — `kemper/lvl/…`,
+> `KEMPER_STATE_MAX` = 4096, `device.identifiers` = `kemper_lvl`. Обе линии
+> должны выйти на схему выше.
 
 ## Версионирование и релиз
 
-- SemVer: см. `.cursor/rules/semantic-versioning.mdc` (стиль папок/веток `9.0.0`).
+- SemVer, **MAJOR = линия** (2 — плата v2/ESP32 classic, 3 — плата v3/ESP32-S3);
+  MINOR — новая функция, PATCH — исправление; MINOR обнуляет PATCH. Политика веток — `BRANCHES.md`.
+- Текущее состояние: линия 2 — `V 2.0.2` (тег `v2.0.2`), линия 3 — `V 3.4.0` (тег `v3.3.0`).
 - OTA-релиз: см. `.cursor/rules/github-ota-release.mdc`
-  (ассеты `kamaz_leveler.bin` + `kamaz_leveler.bin.sha256`, тег `v9.0.0`).
+  (ассеты `kamaz_leveler.bin` + `kamaz_leveler.bin.sha256`, тег `v<версия>`).
 
 ## Типографика и визуализация (появились в 8.6.0)
 

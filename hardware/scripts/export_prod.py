@@ -1,15 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Production export for the Kamaz Leveler board (2 layers, user placement)."""
+"""Production export for the Kamaz Leveler board (2 layers, user placement).
+
+Единственная плата проекта — variants/esp32s3_ruichi158 (60 x 85,5, RUICH 15-8).
+Пути считаются от расположения скрипта, чтобы не держать устаревшие абсолютные пути.
+"""
 import io
 import os
 import subprocess
 import sys
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 KC = r'C:\Program Files\KiCad\10.0\bin\kicad-cli.exe'
-HW = r'C:\my\for cursor\kamaz_leveler\hardware\kicad'
-PCB = os.path.join(HW, 'kamaz_leveler_hw.kicad_pcb')
-SCH = os.path.join(HW, 'kamaz_leveler_hw.kicad_sch')
-OUT = r'C:\my\for cursor\kamaz_leveler\hardware\production'
+HW = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VAR = os.path.join(HW, 'variants', 'esp32s3_ruichi158')
+PCB = os.path.join(VAR, 'kamaz_leveler_ruichi158.kicad_pcb')
+SCH = os.path.join(VAR, 'kamaz_leveler_ruichi158.kicad_sch')
+OUT = os.path.join(VAR, 'production')
 for sub in ('gerber', 'drill'):
     os.makedirs(os.path.join(OUT, sub), exist_ok=True)
 

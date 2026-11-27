@@ -50,7 +50,7 @@
 | wifi_setup | wifi_setup.h, wifi_setup.cpp | ✅ extracted |
 | task_ota | task_ota.h, task_ota.cpp | ✅ extracted |
 
-## 10.16.0 — Home Assistant (HTTP REST)
+## 10.16.0 — Home Assistant (HTTP REST) — история линии 2 (заменено на MQTT в 3.4.0)
 
 | Модуль | Файлы | Статус |
 |---|---|---|
@@ -58,6 +58,34 @@
 | mode_ctrl | mode_ctrl.h, mode_ctrl.cpp | ✅ новый (общее переключение АВТО/РУЧНОЙ) |
 | HA-пакет | `ha/kamaz_leveler_package.yaml`, `ha/kamaz_leveler_dashboard.yaml` | ✅ для импорта в HA |
 | Документация | `docs/HA_INTEGRATION.md` | ✅
+
+## 3.4.0 — HA по MQTT, HTTP удалён
+
+Контракт: `kemper_ha/MqttContract.md` (раздел «Левелер без HTTP»), node `lvl`.
+**Итог перехода:** топик получил уровень линии — `kemper/<линия>/lvl/<лист>`, где линия =
+MAJOR прошивки (`3`); discovery-узел = `lvl_<линия>` (`lvl_3`), `unique_id`/`object_id` =
+`lvl_3_<объект>`, `device.identifiers` = `kemper_lvl_3`; бюджет тела `state` —
+`KEMPER_STATE_MAX` = **6144 Б** (DynamicJsonDocument сборщика и буфер снимка берут его же).
+
+| Модуль | Файлы | Что делает |
+|---|---|---|
+| mqtt_api | mqtt_api.h | интерфейс модуля: такт, публикация, ack, event, топики |
+| mqtt_client | mqtt_client.cpp | клиент esp-mqtt ядра: LWT, backoff, дедуп команд, cmd/manual·mode·action·save_config·restart |
+| mqtt_disco | mqtt_disco.cpp | `meta` + discovery (retained) и гашение исчезнувших сущностей |
+| mqtt_cfg | mqtt_cfg.cpp | `cfg/<field>` ↔ `cfg/<field>/set` через `ConfigManager::applyJsonObject` |
+| state_json | state_json.h, state_json.cpp | тело `state` (все ключи бывшего `/api/state`) + верхние поля `v/ts/fw/branch`, лимит `KEMPER_STATE_MAX` = 6144 Б |
+| mqtt_contract | mqtt_contract.h | константы контракта, одинаковый файл во всех трёх прошивках |
+| ha_api | ha_api.h, ha_api.cpp | **без** HTTP-сервера: логика бывших `/api/*` вызывается из mqtt_client.cpp |
+| app_version | app_version.h | `V 3.4.0 FreeRTOS OTA` — каталог скетча остаётся `kamaz_3_3_0_…`, фактическая версия берётся из `VERSION` (расхождения 3.4.0 / 3.3.0 нет: 3.3.0 — это ветка и тег `v3.3.0`, 3.4.0 — текущий релиз) |
+
+HTTP удалён целиком: класс веб-сервера ядра, таблица маршрутов, корневая
+HTML-страница, помощники отправки JSON, `begin()`/счётчики соединений.
+Включение — пункт **«HA MQTT»** в меню «Дом (HA)» (поле `haEnabled` в
+`config.json` = `mqtt.enabled` контракта); брокер задаётся с консоли:
+`HA HOST <ip>`, `HA PORT <n>`, `HA USER`, `HA PASS`, `HA PREFIX`, `HA STATUS`.
+Выключено — `esp_mqtt_client_init` не вызывается: ни задачи, ни буферов, ни
+попыток подключения. ArduinoOTA не зависит от HTTP и остаётся вторым сетевым
+сервисом.
 
 ## Извлечённые модули (Phase 2 — IMU)
 
@@ -117,7 +145,7 @@
 | `task_calib.cpp` | клапан сброса через `pcalDefl()` |
 | `test_harness.cpp` | `TEST PCAL` — состояние расширителя, `TEST BTN` читает PCAL |
 | `app_globals.*` | `bubPins[]` удалён (пинов клапанов больше нет) |
-| `.ino` | переименован в `kamaz_3_0_0_fr_adafruiti_OTA_NM.ino`; SPIClass(FSPI) вместо VSPI; /VLV_EN=HIGH первым в setup(), `pcalBegin()` после Wire, буфер включается после обнуления выходов |
+| `.ino` | файл скетча `kamaz_3_3_0_fr_adafruiti_OTA_NM.ino` (имя всегда = имя каталога); SPIClass(FSPI) вместо VSPI; /VLV_EN=HIGH первым в setup(), `pcalBegin()` после Wire, буфер включается после обнуления выходов |
 
 Порядок безопасности: /VLV_EN=HIGH (клапаны закрыты) → конфиг PCAL + выходы 0 →
 проверка чтением → включение буфера U5. Любая ошибка I2C → буфер выключается,
@@ -125,4 +153,4 @@
 
 ## Роль .ino
 
-`kamaz_3_0_0_fr_adafruiti_OTA_NM.ino` — только проводка: includes, объекты GEM/TFT/SPI/кнопок, зеркала пунктов меню, `setup()` / `loop()`. Бизнес-логика в модулях выше.
+`kamaz_3_3_0_fr_adafruiti_OTA_NM.ino` — только проводка: includes, объекты GEM/TFT/SPI/кнопок, зеркала пунктов меню, `setup()` / `loop()`. Бизнес-логика в модулях выше.

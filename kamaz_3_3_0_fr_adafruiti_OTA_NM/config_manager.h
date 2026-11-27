@@ -14,6 +14,17 @@
 
 constexpr uint32_t CONFIG_FORMAT_VERSION = 14;   // 14: стоп АВТО при срабатывании СК ресивера
 
+/** 3.4.0: снимок секции MQTT (контракт kemper_ha/MqttContract.md).
+ *  enabled — пункт «HA MQTT» в меню; остальное — параметры брокера. */
+struct MqttCfg {
+  bool enabled = false;
+  char host[40] = "";
+  uint16_t port = 1883;
+  char user[24] = "";
+  char pass[32] = "";
+  char prefix[16] = "kemper";
+};
+
 class ConfigManager {
 private:
   struct Config {
@@ -91,9 +102,16 @@ private:
     float imuEmaSpikeThr = 1.8f;     // порог выброса, °
     float imuSlewDps = 70.0f;        // макс. °/с (шум режет EMA; catch-up догоняет рывки)
 
-    // ===== 10.16.0: интеграция с Home Assistant (HTTP REST) =====
-    bool haEnabled = false;          // тумблер в меню «Дом (HA)»
-    char haToken[33] = "";           // опциональный X-Api-Key; пусто = без авторизации
+    // ===== 10.16.0: интеграция с Home Assistant (с 3.4.0 — по MQTT) =====
+    bool haEnabled = false;          // пункт «HA MQTT» в меню; = mqtt.enabled контракта
+    char haToken[33] = "";           // 10.16.0: X-Api-Key удалённого HTTP-API (не используется)
+
+    // ===== 3.4.0: MQTT вместо HTTP (контракт kemper_ha/MqttContract.md) =====
+    char mqttHost[40] = "";          // адрес брокера; пусто — клиент не поднимется
+    int  mqttPort = 1883;            // 1…65535
+    char mqttUser[24] = "";          // пусто — без авторизации
+    char mqttPass[32] = "";
+    char mqttPrefix[16] = "kemper";  // корень топиков (§Топики: kemper/<node>/…)
 
     // ===== 10.16.3: статический IP для STA (false = DHCP) =====
     bool staStatic = false;
@@ -295,6 +313,12 @@ public:
       const char *haTok = doc["haToken"] | "";
       strlcpy(currentConfig.haToken, haTok, sizeof(currentConfig.haToken));
     }
+    // ===== 3.4.0: MQTT =====
+    strlcpy(currentConfig.mqttHost, doc["mqttHost"] | "", sizeof(currentConfig.mqttHost));
+    currentConfig.mqttPort = constrain((int)(doc["mqttPort"] | 1883), 1, 65535);
+    strlcpy(currentConfig.mqttUser, doc["mqttUser"] | "", sizeof(currentConfig.mqttUser));
+    strlcpy(currentConfig.mqttPass, doc["mqttPass"] | "", sizeof(currentConfig.mqttPass));
+    strlcpy(currentConfig.mqttPrefix, doc["mqttPrefix"] | "kemper", sizeof(currentConfig.mqttPrefix));
     // ===== 10.16.3: статический IP для STA =====
     currentConfig.staStatic = (bool)(doc["staStatic"] | false);
     strlcpy(currentConfig.staIp, doc["staIp"] | "", sizeof(currentConfig.staIp));
@@ -497,6 +521,16 @@ public:
       dst["haToken"] = currentConfig.haToken;
     } else {
       dst["haTokenSet"] = currentConfig.haToken[0] != '\0';
+    }
+    // ===== 3.4.0: MQTT =====
+    dst["mqttHost"] = currentConfig.mqttHost;
+    dst["mqttPort"] = currentConfig.mqttPort;
+    dst["mqttUser"] = currentConfig.mqttUser;
+    dst["mqttPrefix"] = currentConfig.mqttPrefix;
+    if (includeSecrets) {
+      dst["mqttPass"] = currentConfig.mqttPass;
+    } else {
+      dst["mqttPassSet"] = currentConfig.mqttPass[0] != '\0';
     }
     dst["staStatic"] = currentConfig.staStatic;
     dst["staIp"] = currentConfig.staIp;
@@ -840,6 +874,47 @@ public:
   static void setHaToken(const char *t) {
     strlcpy(currentConfig.haToken, t ? t : "", sizeof(currentConfig.haToken));
   }
+
+  /* ===== 3.4.0: MQTT — снимок секции для модуля mqtt_client.cpp =====
+   * Копия под мьютексом конфига: клиент читает её в своём такте, не держа
+   * блокировку, и работает с целой структурой, даже если меню/консоль пишут
+   * поле прямо сейчас. */
+  static MqttCfg mqtt() {
+    MqttCfg o;
+    MutexGuard guard(xConfigMutex, pdMS_TO_TICKS(50));
+    if (!guard) return o;  // ручка занята — значения по умолчанию (enabled=false)
+    o.enabled = currentConfig.haEnabled;
+    strlcpy(o.host, currentConfig.mqttHost, sizeof(o.host));
+    o.port = (uint16_t)currentConfig.mqttPort;
+    strlcpy(o.user, currentConfig.mqttUser, sizeof(o.user));
+    strlcpy(o.pass, currentConfig.mqttPass, sizeof(o.pass));
+    strlcpy(o.prefix, currentConfig.mqttPrefix, sizeof(o.prefix));
+    return o;
+  }
+
+  /* Консоль/меню: запись одной секции MQTT по имени поля. Не сохраняет на флеш
+   * — вызывающий сам решает, когда ConfigManager::save() (он дорогой). */
+  static bool setMqttField(const char *name, const char *value) {
+    if (!name || !value) return false;
+    const char *v = value;
+    while (*v == ' ') v++;
+    if (strcmp(name, "host") == 0) {
+      strlcpy(currentConfig.mqttHost, v, sizeof(currentConfig.mqttHost));
+    } else if (strcmp(name, "port") == 0) {
+      const long p = atol(v);
+      if (p < 1 || p > 65535) return false;
+      currentConfig.mqttPort = (int)p;
+    } else if (strcmp(name, "user") == 0) {
+      strlcpy(currentConfig.mqttUser, v, sizeof(currentConfig.mqttUser));
+    } else if (strcmp(name, "pass") == 0) {
+      strlcpy(currentConfig.mqttPass, v, sizeof(currentConfig.mqttPass));
+    } else if (strcmp(name, "prefix") == 0) {
+      strlcpy(currentConfig.mqttPrefix, v, sizeof(currentConfig.mqttPrefix));
+    } else {
+      return false;
+    }
+    return true;
+  }
   /* 10.16.3: статический IP STA (пусто/DHCP = false). */
   static bool getStaStatic() { return currentConfig.staStatic; }
   static void setStaStatic(bool v) { currentConfig.staStatic = v; }
@@ -945,6 +1020,9 @@ bool  cfg_getHaEnabled();
 void  cfg_setHaEnabled(bool v);
 const char *cfg_getHaToken();
 void  cfg_setHaToken(const char *t);
+/* 3.4.0: MQTT-секция (контракт kemper_ha/MqttContract.md) */
+void cfg_mqttCfg(MqttCfg *out);
+bool cfg_setMqttField(const char *name, const char *value);
 /* 10.16.3: статический IP STA */
 bool cfg_getStaStatic();
 const char *cfg_getStaIp();

@@ -1,3 +1,33 @@
+# V 3.4.0
+
+> Записи **V 10.x** ниже относятся к **линии 2.x** (нумерация линии 2, последняя — 10.16.8);
+> линия 3 начинается с 3.0.0. Этот файл — журнал линии 3.
+
+**MQTT вместо HTTP: переход завершён.**
+
+- **HTTP-сервер удалён целиком**: класс веб-сервера ядра, таблица маршрутов, корневая
+  HTML-страница, помощники отправки JSON, `begin()` и счётчики соединений. MQTT —
+  единственный сетевой канал данных; токены доступа (`X-Api-Key`) не используются,
+  авторизация — учётные данные брокера.
+- **Линия в топике**: `kemper/<линия>/lvl/<лист>`, где линия = MAJOR прошивки (`3`).
+  Одна подписка (или ACL брокера) различает прошивки 2.x и 3.x без разбора payload.
+  Листы: `state`, `avail`, `event`, `meta`, `ack`, `cmd/<имя>`, `cfg/<поле>[…/set]`.
+- **Discovery по линиям**: узел `lvl_<линия>` (`lvl_3`), топик
+  `homeassistant/<component>/lvl_3/<объект>/config` (retained),
+  `unique_id` = `object_id` = `lvl_3_<объект>`, `device.identifiers` = `kemper_lvl_3`;
+  исчезнувшие сущности гасятся.
+- **Бюджет тела state — `KEMPER_STATE_MAX` = 6144 Б** (бывший `/api/state` целиком: ключи
+  адресуют HA-шаблоны, урезать нельзя); тот же лимит у `DynamicJsonDocument` сборщика и
+  буфера снимка.
+- **LWT**: `avail` retained = `online` при подключении; при пропаже узла без DISCONNECT
+  брокер публикует `offline` по last-will.
+- **Build-скрипты исправлены**: `build.cmd` собирает `kamaz_2_0_2_fr_adafruiti_OTA_NM`
+  (`esp32:esp32:esp32:PartitionScheme=custom,FlashSize=4M`),
+  `build_3_3_0.cmd` — `kamaz_3_3_0_fr_adafruiti_OTA_NM`
+  (`esp32:esp32:esp32s3:PartitionScheme=custom,FlashSize=16M,PSRAM=opi`).
+- Каталог скетча остаётся `kamaz_3_3_0_fr_adafruiti_OTA_NM`, версия в `app_version.h` —
+  `V 3.4.0` (3.3.0 — ветка и тег `v3.3.0`).
+
 # V 10.16.8
 
 - **Исправлены паузы 5–10 с и таймауты при опросе HTTP-API из Home Assistant**:

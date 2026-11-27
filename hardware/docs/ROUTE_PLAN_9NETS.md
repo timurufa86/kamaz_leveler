@@ -1,4 +1,17 @@
-# ROUTE PLAN — the 9 unrouted nets (KAMAZ pneumatic-suspension controller)
+# ROUTE PLAN — the 9 unrouted nets (KAMAZ pneumatic-suspension controller) — ИСТОРИЯ
+
+> **СТАТУС: ИСТОРИЯ. Документ не описывает текущую плату.**
+>
+> Это разбор прежней платы **83 × 58 мм** (117 футпринтов, 284 цепи). Та плата, её каталог проекта и
+> файлы производства **удалены из дерева 15.11.2026** — перечень в `HANDOFF.md`. Ни одна из девяти
+> цепей, ни одна координата и ни один зазор ниже к текущей плате не относятся.
+>
+> Актуальная плата проекта — **одна**: `variants/esp32s3_ruichi158`, 60,0 × 85,5 мм, корпус RUICH 15-8,
+> ESP32-S3-DevKitC-1, 115 футпринтов, DRC 0 нарушений / 2 неподключённых (изолированные острова заливки,
+> не цепи). Состояние — `docs/CHECKUP_v3.md`, расстановка — `variants/esp32s3_ruichi158/PLACEMENT_DECISIONS.md`.
+>
+> Документ сохранён как запись метода (модель A*, метрики занятости, разбор тупиков) — он остаётся
+> полезным как методика, но не как состояние платы.
 
 Read-only analysis. No project file was modified by this work.
 
@@ -6,7 +19,7 @@ Read-only analysis. No project file was modified by this work.
 
 | item | value |
 |---|---|
-| file | hardware/kicad/kamaz_leveler_hw.kicad_pcb, copied to C:\my\sch3\run_now\w1_C3\snapshot.kicad_pcb |
+| file | `kamaz_leveler_hw.kicad_pcb` — прежняя плата 83 × 58 (каталог проекта удалён 15.11.2026, см. `HANDOFF.md`); копия для анализа: C:\my\sch3\run_now\w1_C3\snapshot.kicad_pcb |
 | size | 963,511 bytes |
 | SHA-256 | 5f3021fe6c2752a59c5b006e64a9708436e8b5f443c3a20f0ba0c1190a981dff |
 | taken | start of this session, before any analysis |

@@ -223,32 +223,30 @@ static GEMItem itemInfoWiFi("Wi-Fi: …");
 static GEMItem itemInfoSystem("Аптайм: …");
 static GEMItem itemInfoErrors("Ошибки: …");
 
-/* ── 10.16.0: страница «Дом (HA)» ── */
-static GEMItem itemHaEnabled("Интеграция", editHaEnabled, [](GEMCallbackData data) {
+/* ── 3.4.0: страница «Дом (HA)» — MQTT ──
+ * Веб-интерфейса у платы левелера нет (контракт §«Левелер без HTTP»), поэтому
+ * пункт «HA MQTT» переключает модуль MQTT: выключен — клиент не создаётся,
+ * ни задачи esp-mqtt, ни буферов, ни попыток подключения. Значение живёт в
+ * config_manager (haEnabled == mqtt.enabled контракта) и применяется на
+ * следующем такте HaTask, без перезагрузки (mqttOnCfgChanged из
+ * applyRuntimeSettings после saveMenuSettings).
+ * Параметры брокера вводятся с консоли (HA HOST|PORT|USER|PASS|PREFIX). */
+static GEMItem itemHaEnabled("HA MQTT", editHaEnabled, [](GEMCallbackData data) {
   void *ptr = data.pMenuItem->getLinkedVariablePointer();
   if (ptr) {
     editHaEnabled = *(bool *)ptr;
     settingsChanged = true;
     displayDirty = true;
+    SERIAL_DBG("[HA] MQTT: %s\n", editHaEnabled ? "вкл" : "выкл");
   }
 });
 static GEMItem itemHaStatus("Статус: …");
-static GEMItem itemHaToken("Токен: …");
-static GEMItem itemHaTokenReset("Сбросить токен", []() {
-  cfg_setHaToken("");
-  ConfigManager::save();
-  displayDirty = true;
-  SERIAL_DBGLN("[HA] token cleared (menu)");
-});
 
 /** Живые строки страницы «Дом (HA)» — перед отрисовкой меню. */
 static void refreshHaPage() {
   static char st[72];
-  static char tok[40];
   snprintf(st, sizeof(st), "Статус: %s", haStatusText());
   itemHaStatus.setTitle(st);
-  snprintf(tok, sizeof(tok), "Токен: %s", cfg_getHaToken()[0] ? "задан" : "не задан");
-  itemHaToken.setTitle(tok);
 }
 
 /* ── 3.0.0: страница «Скорость» (датчик импульсов IO8) и PRES_SW ── */
@@ -291,7 +289,7 @@ void refreshDynamicMenu() {
   } else if (page == &settingsViewPage) {
     refreshSettingsView();  // 8.8.0: просмотр всех значений конфига
   } else if (page == &haPage) {
-    refreshHaPage();        // 10.16.0: статус HTTP-API
+    refreshHaPage();        // 3.4.0: статус MQTT-брокера
   } else if (page == &speedPage) {
     refreshSpeedPage();     // 3.0.0: частота импульсов датчика скорости
   } else if (page == &pressurePage) {
@@ -530,8 +528,6 @@ void initGEM() {
     // --- Страница «Дом (HA)» ---
     haPage.addMenuItem(itemHaEnabled);
     haPage.addMenuItem(itemHaStatus);
-    haPage.addMenuItem(itemHaToken);
-    haPage.addMenuItem(itemHaTokenReset);
 
     // --- Страница «Клапанный блок» ---
     static GEMItem linkPressure("Давление", &pressurePage);

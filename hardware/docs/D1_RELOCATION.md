@@ -1,7 +1,21 @@
-# D1 (1.5KE36CA) relocation study — KAMAZ pneumatic-suspension controller
+# D1 (1.5KE36CA) relocation study — KAMAZ pneumatic-suspension controller — ИСТОРИЯ
 
-**Status:** read-only placement study. Board snapshot analysed: `hardware/kicad/kamaz_leveler_hw.kicad_pcb`,
-sha256 `753333837051157abb25d34121459bd03949900e5e692ad0c93beea0cf9275ff` (1 011 513 B), copied once at the
+> **СТАТУС: ИСТОРИЯ. Документ не описывает текущую плату.**
+>
+> Исследование делалось для прежней платы **83 × 58 мм** с **D1 = 1.5KE36CA** (THT, DO-201AD). Та плата
+> и её каталог проекта **удалены из дерева 15.11.2026** (`HANDOFF.md`), поэтому все координаты,
+> отступы и варианты посадки ниже к делу не относятся.
+>
+> Актуальная плата — **одна**: `variants/esp32s3_ruichi158`, 60,0 × 85,5 мм, корпус RUICH 15-8.
+> На ней **D1 = SMBJ36CA** (`Diode_SMD:D_SMB`, SMB/DO-214AA, 600 Вт) — это решение заказчика, вопрос
+> закрыт. Предохранитель F1 на плате отсутствует намеренно: он **внешний** (решение заказчика, не дефект).
+> Состояние платы — `docs/CHECKUP_v3.md`.
+>
+> Сохранено как запись метода (как искали законное место для детали и почему прежний вердикт был неверен).
+
+**Status:** read-only placement study. Board snapshot analysed: `kamaz_leveler_hw.kicad_pcb`
+(прежняя плата 83 × 58; каталог проекта удалён 15.11.2026 — см. `HANDOFF.md`), sha256
+`753333837051157abb25d34121459bd03949900e5e692ad0c93beea0cf9275ff` (1 011 513 B), copied once at the
 start of the study into C:\my\sch3\run_now\w4_C6\snapshot.kicad_pcb. The live project file was re-hashed at the
 end of the study and is **byte-identical** — no project file was modified. All scratch material is in
 C:\my\sch3\run_now\w4_C6\.
@@ -288,7 +302,8 @@ Z, W and H are all >= 0.5.
 
 Recommended: **local library copy**, not an in-place board edit.
 
-1. Add hardware/kicad/kamaz_leveler_hw.pretty/D_DO-201AD_P15.24mm_Horizontal_2mm.kicad_mod — a copy of
+1. Add the file D_DO-201AD_P15.24mm_Horizontal_2mm.kicad_mod into the project's local library
+   (`kamaz_leveler_hw.pretty`; на прежней плате он лежал в её каталоге, который удалён 15.11.2026) — a copy of
    the stock footprint with pad 1 changed from roundrect 3.2/1.6 to circle 2.0/1.3 and pad 2 from
    circle 3.2/1.6 to circle 2.0/1.3. The library nickname "kamaz_leveler" is **already registered** in
    fp-lib-table, so no table edit is needed.

@@ -1,45 +1,57 @@
 # -*- coding: utf-8 -*-
-"""Render board placement + tracks to PNG."""
-import io, sys
+"""Render board placement + tracks to PNG.
+
+Плата единственная — variants/esp32s3_ruichi158. Геометрия и счётчики берутся из платы.
+"""
+import io, os, sys
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
 import pcbnew
 from PIL import Image, ImageDraw, ImageFont
 
-PCB = r'C:\my\for cursor\kamaz_leveler\hardware\kicad\kamaz_leveler_hw.kicad_pcb'
-OUT = r'C:\my\for cursor\kamaz_leveler\hardware\images\BOARD_routed.png'
+VAR = os.path.dirname(os.path.dirname(os.path.abspath(__file__))) + r'\variants\esp32s3_ruichi158'
+PCB = os.path.join(VAR, 'kamaz_leveler_ruichi158.kicad_pcb')
+OUT = os.path.join(VAR, 'plots', 'BOARD_routed.png')
 b = pcbnew.LoadBoard(PCB)
-W, H = 84.0, 59.0
-S = 14.0
-img = Image.new('RGB', (int(W * S), int(H * S)), (255, 255, 255))
+bb = b.GetBoardEdgesBoundingBox()
+X0, Y0 = pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY())
+BW, BH = pcbnew.ToMM(bb.GetWidth()), pcbnew.ToMM(bb.GetHeight())
+S, PAD = 12.0, 1.0
+img = Image.new('RGB', (int((BW + 2 * PAD) * S), int((BH + 2 * PAD) * S + 8 * S)), (255, 255, 255))
 d = ImageDraw.Draw(img)
-X = lambda v: int((v + 0.5) * S)
-Y = lambda v: int((v + 0.5) * S)
+X = lambda v: int((v - X0 + PAD) * S)
+Y = lambda v: int((v - Y0 + PAD) * S)
 try:
     font = ImageFont.truetype(r'C:\Windows\Fonts\segoeui.ttf', 11)
     fs = ImageFont.truetype(r'C:\Windows\Fonts\segoeui.ttf', 9)
 except Exception:
     font = fs = None
-
-d.rectangle([X(0), Y(0), X(83), Y(58)], outline=(0, 0, 0), width=2)
 COL = {'F': (200, 30, 30), 'B': (30, 80, 200)}
 
 
 def crt(fp):
     layer = pcbnew.F_CrtYd if fp.GetLayer() == pcbnew.F_Cu else pcbnew.B_CrtYd
     try:
-        bb = fp.GetCourtyard(layer).BBox()
-        if bb.GetWidth() > 0:
-            return (pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY()),
-                    pcbnew.ToMM(bb.GetX() + bb.GetWidth()),
-                    pcbnew.ToMM(bb.GetY() + bb.GetHeight()))
+        bx = fp.GetCourtyard(layer).BBox()
+        if bx.GetWidth() > 0:
+            return (pcbnew.ToMM(bx.GetX()), pcbnew.ToMM(bx.GetY()),
+                    pcbnew.ToMM(bx.GetX() + bx.GetWidth()), pcbnew.ToMM(bx.GetY() + bx.GetHeight()))
     except Exception:
         pass
-    bb = fp.GetBoundingBox(False, False)
-    return (pcbnew.ToMM(bb.GetX()), pcbnew.ToMM(bb.GetY()),
-            pcbnew.ToMM(bb.GetX() + bb.GetWidth()), pcbnew.ToMM(bb.GetY() + bb.GetHeight()))
+    bx = fp.GetBoundingBox(False, False)
+    return (pcbnew.ToMM(bx.GetX()), pcbnew.ToMM(bx.GetY()),
+            pcbnew.ToMM(bx.GetX() + bx.GetWidth()), pcbnew.ToMM(bx.GetY() + bx.GetHeight()))
 
 
-# tracks first (under footprints)
+def label_fps():
+    # подписи только для крупных посадок (>= 3 мм по обеим осям) — список не держим руками
+    n = 0
+    for fp in b.GetFootprints():
+        x0, y0, x1, y1 = crt(fp)
+        if (x1 - x0) >= 3.0 and (y1 - y0) >= 3.0 or fp.GetReference() == 'U7':
+            d.text((X(x0) + 2, Y(y0) - 2), fp.GetReference(), fill=COL['F' if fp.GetLayer() == pcbnew.F_Cu else 'B'], font=fs)
+            n += 1
+    return n
+
 for t in b.GetTracks():
     if t.Type() == pcbnew.PCB_TRACE_T:
         s, e = t.GetStart(), t.GetEnd()
@@ -52,21 +64,17 @@ for t in b.GetTracks():
         d.ellipse([X(pcbnew.ToMM(p.x)) - r, Y(pcbnew.ToMM(p.y)) - r,
                    X(pcbnew.ToMM(p.x)) + r, Y(pcbnew.ToMM(p.y)) + r], outline=(120, 120, 120))
 
-d.rectangle([X(32), Y(13.7), X(82.6), Y(41.5)], outline=(150, 150, 150), width=2)
-d.text((X(42), Y(27)), 'ESP32 DevKitC (модуль)', fill=(150, 150, 150), font=font)
-d.rectangle([X(74), Y(8), X(83), Y(47)], outline=(230, 120, 0), width=2)
-d.text((X(74.4), Y(27)), 'ANT', fill=(230, 120, 0), font=fs)
-
+d.rectangle([X(X0), Y(Y0), X(X0 + BW), Y(Y0 + BH)], outline=(0, 0, 0), width=2)
 for fp in b.GetFootprints():
-    ref = fp.GetReference()
-    side = 'F' if fp.GetLayer() == pcbnew.F_Cu else 'B'
     x0, y0, x1, y1 = crt(fp)
-    d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], outline=COL[side], width=1)
-    if ref in ('J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'J8', 'H1', 'H2', 'H3', 'H4',
-               'U9', 'U6', 'U5', 'U3', 'U4', 'U11', 'U12', 'U10', 'U1', 'L2', 'L3', 'L4',
-               'F1', 'D1', 'Q1', 'JP1', 'D20'):
-        d.text((X(x0) + 2, Y(y0) - 6), ref, fill=COL[side], font=fs)
+    d.rectangle([X(x0), Y(y0), X(x1), Y(y1)], outline=COL['F' if fp.GetLayer() == pcbnew.F_Cu else 'B'], width=1)
+label_fps()
 
-d.text((X(1), Y(58.6)), 'Плата 83×58: 118 футпринтов, 1773 трассы/вии (2 слоя), 72 цепи не разведены.', fill=(60, 60, 60), font=font)
+segs = sum(1 for t in b.GetTracks() if t.Type() == pcbnew.PCB_TRACE_T)
+vias = sum(1 for t in b.GetTracks() if t.Type() == pcbnew.PCB_VIA_T)
+fps = len(b.GetFootprints())
+d.text((X(X0), Y(Y0 + BH) + 10),
+       'Плата %.1f×%.1f мм: %d футпринтов, %d отрезков + %d переходов (2 слоя).' % (BW, BH, fps, segs, vias),
+       fill=(60, 60, 60), font=font)
 img.save(OUT)
-print('saved', OUT, img.size)
+print('saved', OUT, img.size, 'fps', fps, 'segments', segs, 'vias', vias)
