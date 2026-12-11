@@ -77,3 +77,15 @@ runs/
 # --- Временные отчёты проверок ---
 _drc_*.txt
 _erc_*.txt
+
+# --- KiCad: локальные бэкапы, настройки и черновики (не версионируются) ---
+hardware/variants/**/*-backups/
+hardware/variants/**/plots/
+hardware/variants/**/*.kicad_prl
+hardware/variants/**/*.lck
+hardware/variants/**/*.orig
+hardware/variants/**/*_bak
+hardware/variants/**/*_bak2
+hardware/variants/**/*_probe.dsn
+hardware/variants/**/*.kicad_pcb.orig
+hardware/variants/**/*.kicad_sch.orig

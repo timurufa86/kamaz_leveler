@@ -13,3 +13,14 @@
 # Git config files
 .gitattributes text eol=lf
 .gitignore text eol=lf
+
+# --- KiCad и производственные файлы: хранить байт-в-байт ---
+# sha256 платы и герберов входит в отчёты DRC и в производственные пакеты,
+# поэтому перевод строк НЕ применяется (иначе sha меняется после clone/checkout).
+*.kicad_pcb -text -eol -diff
+*.kicad_sch -text -eol -diff
+*.kicad_pro -text -eol -diff
+*.kicad_dru -text -eol -diff
+*.kicad_sym -text -eol -diff
+*.kicad_mod -text -eol -diff
+hardware/variants/**/production/** -text -eol -diff
