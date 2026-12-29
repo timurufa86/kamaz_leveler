@@ -63,14 +63,14 @@ extern int cfg_getInflateDelay();
 extern int cfg_getManualMaxTimeSec();
 extern int cfg_getMasterCheckSec();
 extern float cfg_getMasterLowBar();
-extern float cfg_getMovementPressureFront();
-extern float cfg_getMovementPressureRear();
+extern float cfg_getMovementPressure(int pad);
+extern float cfg_getParkingPressure(int pad);
 extern int cfg_getMovementDurationSec();
 extern int cfg_getMovementSettleSec();
 extern int cfg_getNivCount();
 extern float cfg_getPressureDeadband();
 extern float cfg_getPressureMax();
-extern float cfg_getPressureMin();
+extern float cfg_getPressureMin(int pad);
 extern float cfg_getRedrawAngleThr();
 extern float cfg_getRedrawPressureThr();
 extern int cfg_getReleaseDelay();
@@ -132,9 +132,16 @@ GEMSpinner spinnerPressureMax(spinnerFloat1_8);  // P.МАКСИМУМ
 // --- Spinner для float (1.0-6.0, шаг 0.1) ---
 GEMSpinnerBoundariesFloat spinnerFloat1_6 = { .step = 0.1f, .min = 1.0f, .max = 6.0f };
 GEMSpinnerBoundariesFloat spinnerFloat0_6 = { .step = 0.1f, .min = 0.0f, .max = 6.0f };  // стоянка: 0 = из движения
-GEMSpinner spinnerMovementFront(spinnerFloat1_6);  // ПЕРЕДНИЕ
-GEMSpinner spinnerMovementRear(spinnerFloat1_6);   // ЗАДНИЕ
-GEMSpinner spinnerParkingPressure(spinnerFloat0_6); // Давл.стоянки
+GEMSpinner spinnerMovementFront(spinnerFloat1_6);  // ПЕРЕДНИЕ (не используется с 3.5.0)
+GEMSpinner spinnerMovementRear(spinnerFloat1_6);   // ЗАДНИЕ (не используется с 3.5.0)
+GEMSpinner spinnerParkingPressure(spinnerFloat0_6); // Давл.стоянки (не используется с 3.5.0)
+/* 3.5.0: по подушке (FL, FR, RL, RR) — минимум/движение/стоянка */
+GEMSpinner spinnerPressureMinFL(spinnerFloat0_1_5), spinnerPressureMinFR(spinnerFloat0_1_5),
+           spinnerPressureMinRL(spinnerFloat0_1_5), spinnerPressureMinRR(spinnerFloat0_1_5);
+GEMSpinner spinnerMovementFL(spinnerFloat1_6), spinnerMovementFR(spinnerFloat1_6),
+           spinnerMovementRL(spinnerFloat1_6), spinnerMovementRR(spinnerFloat1_6);
+GEMSpinner spinnerParkingFL(spinnerFloat0_6), spinnerParkingFR(spinnerFloat0_6),
+           spinnerParkingRL(spinnerFloat0_6), spinnerParkingRR(spinnerFloat0_6);
 
 /* ===== 8.8.0: спиннеры новых параметров ===== */
 // --- целочисленные ---
@@ -301,15 +308,16 @@ void refreshDynamicMenu() {
 
 static void refreshSettingsView() {
   static char b1[52], b2[52], b3[52], b4[52], b5[52], b6[52], b7[52];
-  snprintf(b1, sizeof(b1), "P %.1f-%.1f Маг%.1f Δ%.2f", cfg_getPressureMin(),
-           cfg_getPressureMax(), cfg_getMasterLowBar(),
-           cfg_getPressureDeadband());
+  snprintf(b1, sizeof(b1), "Pmin %.1f/%.1f/%.1f/%.1f max%.1f",
+           cfg_getPressureMin(0), cfg_getPressureMin(1), cfg_getPressureMin(2), cfg_getPressureMin(3),
+           cfg_getPressureMax());
   snprintf(b2, sizeof(b2), "Клап сбр%d/нак%d макс%dс", cfg_getReleaseDelay(),
            cfg_getInflateDelay(), cfg_getManualMaxTimeSec());
   snprintf(b3, sizeof(b3), "Авто %.2f/%.2f° поп%d/%dm", cfg_getTiltThresholdX(),
            cfg_getTiltThresholdY(), cfg_getNivCount(), cfg_getTimeInterval());
-  snprintf(b4, sizeof(b4), "Движ %.1f/%.1f вх%dc вых%dc",
-           cfg_getMovementPressureFront(), cfg_getMovementPressureRear(),
+  snprintf(b4, sizeof(b4), "Движ %.1f/%.1f/%.1f/%.1f вх%dc вых%dc",
+           cfg_getMovementPressure(0), cfg_getMovementPressure(1),
+           cfg_getMovementPressure(2), cfg_getMovementPressure(3),
            cfg_getMovementDurationSec(), cfg_getMovementSettleSec());
   snprintf(b5, sizeof(b5), "Распозн толч%dмг виб%d нер%d",
            cfg_getImuMotionDet() * 2, cfg_getGyroThreshold(),
@@ -593,13 +601,21 @@ void initGEM() {
     valvePage.addMenuItem(itemManualMaxTime);
 
     // --- Страница «Давление» ---
-    static GEMItem itemPressureMin("min P подушек, бар", editPressureMin, spinnerPressureMin, [](GEMCallbackData data) {
-        void* ptr = data.pMenuItem->getLinkedVariablePointer();
-        if (ptr) {
-            editPressureMin = *(float*)ptr;
-            settingsChanged = true;
-            displayDirty = true;
-        }
+    static GEMItem itemPressureMinFL("min P ПЛ, бар", editPressureMin[PAD_FRONT_LEFT], spinnerPressureMinFL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editPressureMin[PAD_FRONT_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemPressureMinFR("min P ПП, бар", editPressureMin[PAD_FRONT_RIGHT], spinnerPressureMinFR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editPressureMin[PAD_FRONT_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemPressureMinRL("min P ЗЛ, бар", editPressureMin[PAD_REAR_LEFT], spinnerPressureMinRL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editPressureMin[PAD_REAR_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemPressureMinRR("min P ЗП, бар", editPressureMin[PAD_REAR_RIGHT], spinnerPressureMinRR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editPressureMin[PAD_REAR_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
     });
     static GEMItem itemPressureMax("max P подушек, бар", editPressureMax, spinnerPressureMax, [](GEMCallbackData data) {
         void* ptr = data.pMenuItem->getLinkedVariablePointer();
@@ -628,7 +644,10 @@ void initGEM() {
     static GEMItem itemMasterCheck("Проверка магистрали, мин", editMasterCheck, spinnerMasterCheck, [](GEMCallbackData d) { menuSpinChanged(d, editMasterCheck); });
     static GEMItem itemPressStabilize("Пауза до замера P, мс", editPressStabilizeMs, spinnerPressStabilize, [](GEMCallbackData d) { menuSpinChanged(d, editPressStabilizeMs); });
     static GEMItem itemPressIdle("Цикл опроса P, мин", editPressIdleMin, spinnerPressIdle, [](GEMCallbackData d) { menuSpinChanged(d, editPressIdleMin); });
-    pressurePage.addMenuItem(itemPressureMin);
+    pressurePage.addMenuItem(itemPressureMinFL);
+    pressurePage.addMenuItem(itemPressureMinFR);
+    pressurePage.addMenuItem(itemPressureMinRL);
+    pressurePage.addMenuItem(itemPressureMinRR);
     pressurePage.addMenuItem(itemPressureMax);
     pressurePage.addMenuItem(itemMasterLow);
     pressurePage.addMenuItem(itemDeadband);
@@ -758,29 +777,38 @@ void initGEM() {
             displayDirty = true;
         }
     });
-    static GEMItem itemMovementFront("P перед, бар", editMovementPressureFront, spinnerMovementFront, [](GEMCallbackData data) {
-        void* ptr = data.pMenuItem->getLinkedVariablePointer();
-        if (ptr) {
-            editMovementPressureFront = *(float*)ptr;
-            settingsChanged = true;
-            displayDirty = true;
-        }
+    /* 3.5.0: по подушке (FL, FR, RL, RR) — персональные цели движения и стоянки */
+    static GEMItem itemMovementFL("P движ ПЛ, бар", editMovementPressure[PAD_FRONT_LEFT], spinnerMovementFL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editMovementPressure[PAD_FRONT_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
     });
-    static GEMItem itemMovementRear("P зад, бар", editMovementPressureRear, spinnerMovementRear, [](GEMCallbackData data) {
-        void* ptr = data.pMenuItem->getLinkedVariablePointer();
-        if (ptr) {
-            editMovementPressureRear = *(float*)ptr;
-            settingsChanged = true;
-            displayDirty = true;
-        }
+    static GEMItem itemMovementFR("P движ ПП, бар", editMovementPressure[PAD_FRONT_RIGHT], spinnerMovementFR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editMovementPressure[PAD_FRONT_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
     });
-    static GEMItem itemParkingPressure("P стоянки, бар", editParkingPressure, spinnerParkingPressure, [](GEMCallbackData data) {
-        void* ptr = data.pMenuItem->getLinkedVariablePointer();
-        if (ptr) {
-            editParkingPressure = *(float*)ptr;
-            settingsChanged = true;
-            displayDirty = true;
-        }
+    static GEMItem itemMovementRL("P движ ЗЛ, бар", editMovementPressure[PAD_REAR_LEFT], spinnerMovementRL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editMovementPressure[PAD_REAR_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemMovementRR("P движ ЗП, бар", editMovementPressure[PAD_REAR_RIGHT], spinnerMovementRR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editMovementPressure[PAD_REAR_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemParkingFL("P стоянки ПЛ, бар", editParkingPressure[PAD_FRONT_LEFT], spinnerParkingFL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editParkingPressure[PAD_FRONT_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemParkingFR("P стоянки ПП, бар", editParkingPressure[PAD_FRONT_RIGHT], spinnerParkingFR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editParkingPressure[PAD_FRONT_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemParkingRL("P стоянки ЗЛ, бар", editParkingPressure[PAD_REAR_LEFT], spinnerParkingRL, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editParkingPressure[PAD_REAR_LEFT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
+    });
+    static GEMItem itemParkingRR("P стоянки ЗП, бар", editParkingPressure[PAD_REAR_RIGHT], spinnerParkingRR, [](GEMCallbackData d) {
+        void* ptr = d.pMenuItem->getLinkedVariablePointer();
+        if (ptr) { editParkingPressure[PAD_REAR_RIGHT] = *(float*)ptr; settingsChanged = true; displayDirty = true; }
     });
     static GEMItem itemImuMotionDet("Порог толчка, мг", editImuMotionDet, spinnerImuMotionDet, [](GEMCallbackData d) { menuSpinChanged(d, editImuMotionDet); });
     static GEMItem itemGyroThr("Вибрация", editGyroThreshold, spinnerGyroThreshold, [](GEMCallbackData d) { menuSpinChanged(d, editGyroThreshold); });
@@ -793,9 +821,14 @@ void initGEM() {
     static GEMItem linkMovDetect("Распознавание", &movDetectPage);
     static GEMItem linkMovHold("Поддержание P", &movHoldPage);
     movementPage.addMenuItem(itemMovementEnabled);
-    movementPage.addMenuItem(itemMovementFront);
-    movementPage.addMenuItem(itemMovementRear);
-    movementPage.addMenuItem(itemParkingPressure);
+    movementPage.addMenuItem(itemMovementFL);
+    movementPage.addMenuItem(itemMovementFR);
+    movementPage.addMenuItem(itemMovementRL);
+    movementPage.addMenuItem(itemMovementRR);
+    movementPage.addMenuItem(itemParkingFL);
+    movementPage.addMenuItem(itemParkingFR);
+    movementPage.addMenuItem(itemParkingRL);
+    movementPage.addMenuItem(itemParkingRR);
     movementPage.addMenuItem(linkMovDetect);
     movementPage.addMenuItem(linkMovHold);
     movDetectPage.addMenuItem(itemImuMotionDet);
@@ -896,7 +929,8 @@ void initGEM() {
     itemDeadband.setPrecision(1);
     itemTiltX.setPrecision(2);
     itemTiltY.setPrecision(2);
-    itemPressureMin.setPrecision(1);
+    itemPressureMinFL.setPrecision(1); itemPressureMinFR.setPrecision(1);
+    itemPressureMinRL.setPrecision(1); itemPressureMinRR.setPrecision(1);
     itemPressureMax.setPrecision(1);
     spinnerMasterLow.setProduceOptionNameByIndexCallback(masterLowSpinnerLabel);
     spinnerImuPreset.setProduceOptionNameByIndexCallback(imuPresetSpinnerLabel);
@@ -912,9 +946,12 @@ void initGEM() {
     itemStableThr.setPrecision(2);
     itemRedrawAngle.setPrecision(2);
     itemRedrawPressure.setPrecision(1);
-    itemMovementFront.setPrecision(1);
-    itemMovementRear.setPrecision(1);
-    itemParkingPressure.setPrecision(1);
+    itemPressureMinFL.setPrecision(1); itemPressureMinFR.setPrecision(1);
+    itemPressureMinRL.setPrecision(1); itemPressureMinRR.setPrecision(1);
+    itemMovementFL.setPrecision(1); itemMovementFR.setPrecision(1);
+    itemMovementRL.setPrecision(1); itemMovementRR.setPrecision(1);
+    itemParkingFL.setPrecision(1); itemParkingFR.setPrecision(1);
+    itemParkingRL.setPrecision(1); itemParkingRR.setPrecision(1);
     itemMoveTolerance.setPrecision(1);
     itemZeroAngleX.setPrecision(2);
     itemZeroAngleY.setPrecision(2);

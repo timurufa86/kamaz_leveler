@@ -106,15 +106,14 @@ int editReleaseDelay;
 int editInflateDelay;
 float editTiltX;
 float editTiltY;
-float editPressureMin;
+float editPressureMin[PAD_COUNT];
 float editPressureMax;
 int editMasterLowTenths;      // Низк.МП: 0…40 (= 0.0…4.0 бар), 0 = выкл.
 int editNivCount;
 int editTimeInterval;
 int editContrast;
-float editMovementPressureFront;
-float editMovementPressureRear;
-float editParkingPressure;    // давление стоянки после ДВИЖЕНИЕ→РУЧ (0 = из режима движения)
+float editMovementPressure[PAD_COUNT];  // 3.5.0: цели движения по подушкам (FL,FR,RL,RR)
+float editParkingPressure[PAD_COUNT];   // 3.5.0: цели стоянки по подушкам; 0 = из движения
 bool settingsChanged = false;
 
 /* ===== 8.8.0: зеркала новых параметров меню ===== */
@@ -406,15 +405,17 @@ void setup() {
   editInflateDelay = constrain(ConfigManager::getInflateDelay(), 1, 10);
   editTiltX = constrain(ConfigManager::getTiltThresholdX(), 0.0f, 3.0f);
   editTiltY = constrain(ConfigManager::getTiltThresholdY(), 0.0f, 3.0f);
-  editPressureMin = constrain(ConfigManager::getPressureMin(), 0.1f, 5.0f);
+  for (int i = 0; i < PAD_COUNT; i++)
+    editPressureMin[i] = constrain(ConfigManager::getPressureMin(i), 0.1f, 5.0f);
   editPressureMax = constrain(ConfigManager::getPressureMax(), 1.0f, 8.0f);
   editMasterLowTenths = constrain((int)lroundf(ConfigManager::getMasterLowBar() * 10.0f), 0, 40);
   editNivCount = constrain(ConfigManager::getNivCount(), 1, 20);
   editTimeInterval = constrain(ConfigManager::getTimeInterval(), 1, 60);
   editContrast = constrain(ConfigManager::getContrast(), CONTRAST_MIN, CONTRAST_MAX);
-  editMovementPressureFront = constrain(ConfigManager::getMovementPressureFront(), 1.0f, 6.0f);
-  editMovementPressureRear = constrain(ConfigManager::getMovementPressureRear(), 1.0f, 6.0f);
-  editParkingPressure = constrain(ConfigManager::getParkingPressureBar(), 0.0f, 6.0f);
+  for (int i = 0; i < PAD_COUNT; i++) {
+    editMovementPressure[i] = constrain(ConfigManager::getMovementPressure(i), 1.0f, 6.0f);
+    editParkingPressure[i] = constrain(ConfigManager::getParkingPressure(i), 0.0f, 6.0f);
+  }
 
   // ===== 8.8.0: зеркала новых параметров =====
   editMasterCheck = constrain((ConfigManager::getMasterCheckSec() + 30) / 60, 1, 10);

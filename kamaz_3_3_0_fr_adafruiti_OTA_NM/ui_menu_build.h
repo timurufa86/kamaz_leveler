@@ -6,6 +6,7 @@
 
 #include <Arduino.h>
 #include <GEM_adafruit_gfx.h>
+#include "app_types.h"
 
 constexpr int CONTRAST_MIN = 10;
 constexpr int CONTRAST_DIM = 5;
@@ -28,15 +29,14 @@ extern int   editReleaseDelay;
 extern int   editInflateDelay;
 extern float editTiltX;
 extern float editTiltY;
-extern float editPressureMin;
+extern float editPressureMin[PAD_COUNT];
 extern float editPressureMax;
 extern int   editMasterLowTenths;
 extern int   editNivCount;
 extern int   editTimeInterval;
 extern int   editContrast;
-extern float editMovementPressureFront;
-extern float editMovementPressureRear;
-extern float editParkingPressure;
+extern float editMovementPressure[PAD_COUNT];
+extern float editParkingPressure[PAD_COUNT];
 extern int   editMasterCheck;
 extern int   editManualMaxTime;
 extern int   editPressStabilizeMs;

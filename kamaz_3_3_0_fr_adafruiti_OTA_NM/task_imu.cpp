@@ -26,8 +26,7 @@ extern float cfg_getZeroAngleY();
 extern bool  cfg_getMovementEnabled();
 extern int   cfg_getMovementDurationSec();
 extern int   cfg_getMovementSettleSec();
-extern float cfg_getMovementPressureFront();
-extern float cfg_getMovementPressureRear();
+extern float cfg_getMovementPressure(int pad);
 extern float cfg_getMovementTolerance();
 extern int   cfg_getInflateDelay();
 extern int   cfg_getReleaseDelay();
@@ -448,34 +447,29 @@ void imuTask(void *pvParameters) {
             SERIAL_DBG("[MOVEMENT] Длительное движение! pulseAccum=%lu мс → MOVEMENT\n",
                           (unsigned long)motionPulseAccumMs);
 
-            float targetPressureFront = cfg_getMovementPressureFront();
-            float targetPressureRear = cfg_getMovementPressureRear();
-            float avgPressureFront, avgPressureRear;
+            float targetPressure[PAD_COUNT];
+            float curPressure[PAD_COUNT];
+            for (int i = 0; i < PAD_COUNT; i++) targetPressure[i] = cfg_getMovementPressure(i);
             {
               MutexGuard guard(xStateMutex);
               if (guard) {
-                avgPressureFront = (pressure[PAD_FRONT_LEFT] + pressure[PAD_FRONT_RIGHT]) / 2.0f;
-                avgPressureRear = (pressure[PAD_REAR_LEFT] + pressure[PAD_REAR_RIGHT]) / 2.0f;
+                for (int i = 0; i < PAD_COUNT; i++) curPressure[i] = pressure[i];
               } else {
-                avgPressureFront = avgPressureRear = 3.0f;
+                for (int i = 0; i < PAD_COUNT; i++) curPressure[i] = 3.0f;
               }
             }
 
             const uint32_t inflMs = (uint32_t)cfg_getInflateDelay() * 1000UL;
             const uint32_t deflMs = (uint32_t)cfg_getReleaseDelay() * 1000UL;
 
-            // MOVEMENT: only two axles — paired selects + one INFL/DEFL.
-            float diffFront = targetPressureFront - avgPressureFront;
-            if (fabsf(diffFront) > cfg_getMovementTolerance()) {
-              pulseAxlePair(true, diffFront > 0, diffFront > 0 ? inflMs : deflMs);
+            // 3.5.0: MOVEMENT — по каждой подушке отдельно (без пар осей).
+            for (int i = 0; i < PAD_COUNT; i++) {
+              const float diff = targetPressure[i] - curPressure[i];
+              if (fabsf(diff) > cfg_getMovementTolerance()) {
+                pulsePad((Pad)i, diff > 0, diff > 0 ? inflMs : deflMs);
+              }
+              cfg_taskMonitorUpdate(TASK_IMU_IDX);
             }
-            cfg_taskMonitorUpdate(TASK_IMU_IDX);
-
-            float diffRear = targetPressureRear - avgPressureRear;
-            if (fabsf(diffRear) > cfg_getMovementTolerance()) {
-              pulseAxlePair(false, diffRear > 0, diffRear > 0 ? inflMs : deflMs);
-            }
-            cfg_taskMonitorUpdate(TASK_IMU_IDX);
 
             if (manualControlActive) {
               stopManualOperation();

@@ -21,7 +21,7 @@ extern int   cfg_getInflateDelay();
 extern int   cfg_getReleaseDelay();
 extern int   cfg_getNivCount();
 extern int   cfg_getTimeInterval();
-extern float cfg_getPressureMin();
+extern float cfg_getPressureMin(int pad);
 extern float cfg_getPressureMax();
 extern float cfg_getPressureDeadband();
 extern float cfg_getMasterLowBar();

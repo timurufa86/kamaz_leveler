@@ -85,13 +85,12 @@ extern float cfg_getImuKalmanQ();
 extern int cfg_getImuMotionDet();
 extern int cfg_getImuPollMs();
 extern int cfg_getMovementCheckSec();
-extern float cfg_getMovementPressureFront();
-extern float cfg_getMovementPressureRear();
+extern float cfg_getMovementPressure(int pad);
 extern int cfg_getMovementSettleSec();
 extern float cfg_getMovementTolerance();
 extern int cfg_getNivCount();
 extern float cfg_getPressureMax();
-extern float cfg_getPressureMin();
+extern float cfg_getPressureMin(int pad);
 extern float cfg_getRedrawAngleThr();
 extern float cfg_getRedrawPressureThr();
 extern int cfg_getTimeInterval();
@@ -412,7 +411,7 @@ struct MvData {
   float master;
   float temp;
   float frontAvg, rearAvg;
-  float targetFront, targetRear;
+  float target[PAD_COUNT];
   float tol;
   uint32_t inMotionMs;
   uint32_t settleLeftMs, settleTotalMs;
@@ -423,8 +422,7 @@ struct MvData {
 };
 
 static void mvReadData(MvData &d) {
-  d.targetFront = cfg_getMovementPressureFront();
-  d.targetRear = cfg_getMovementPressureRear();
+  for (uint8_t i = 0; i < PAD_COUNT; i++) d.target[i] = cfg_getMovementPressure(i);
   d.tol = cfg_getMovementTolerance();
   d.master = 0.0f;
   d.temp = 0.0f;
@@ -566,7 +564,10 @@ void displayMovementScreen() {
   }
 
   const float pScale = (cfg_getPressureMax() > 0.1f) ? cfg_getPressureMax() : 8.0f;
-  const float pMin = cfg_getPressureMin();
+  const float pMinF = (cfg_getPressureMin(PAD_FRONT_LEFT) + cfg_getPressureMin(PAD_FRONT_RIGHT)) * 0.5f;
+  const float pMinR = (cfg_getPressureMin(PAD_REAR_LEFT) + cfg_getPressureMin(PAD_REAR_RIGHT)) * 0.5f;
+  const float tgtFront = (d.target[PAD_FRONT_LEFT] + d.target[PAD_FRONT_RIGHT]) * 0.5f;
+  const float tgtRear = (d.target[PAD_REAR_LEFT] + d.target[PAD_REAR_RIGHT]) * 0.5f;
 
   ui.setTransparent(true);
 
@@ -650,16 +651,16 @@ void displayMovementScreen() {
   uiRedrawLabel(200, 0, theme::SCREEN_W - 206, theme::STATUS_H, mvTempMp, sizeof(mvTempMp), buf,
                 theme::ACCENT, theme::BG, UiFont::Small, UiHAlign::Right);
 
-  const float dF = d.frontAvg - d.targetFront;
-  const float dR = d.rearAvg - d.targetRear;
+  const float dF = d.frontAvg - tgtFront;
+  const float dR = d.rearAvg - tgtRear;
   const uint16_t colF =
       (fabsf(dF) <= d.tol * 0.5f) ? theme::OK : ((fabsf(dF) <= d.tol) ? theme::WARN : theme::ERR);
   const uint16_t colR =
       (fabsf(dR) <= d.tol * 0.5f) ? theme::OK : ((fabsf(dR) <= d.tol) ? theme::WARN : theme::ERR);
   const uint16_t colRealF =
-      (d.frontAvg > pScale) ? theme::ERR : ((d.frontAvg < pMin) ? theme::WARN : colF);
+      (d.frontAvg > pScale) ? theme::ERR : ((d.frontAvg < pMinF) ? theme::WARN : colF);
   const uint16_t colRealR =
-      (d.rearAvg > pScale) ? theme::ERR : ((d.rearAvg < pMin) ? theme::WARN : colR);
+      (d.rearAvg > pScale) ? theme::ERR : ((d.rearAvg < pMinR) ? theme::WARN : colR);
 
   snprintf(buf, sizeof(buf), "%.2f", mvFrontDisp);
   uiRedrawLabel(MV_X + 56, 25, 76, 19, mvFrontVal, sizeof(mvFrontVal), buf, theme::TEXT,
@@ -667,10 +668,10 @@ void displayMovementScreen() {
   snprintf(buf, sizeof(buf), "%.2f", mvRearDisp);
   uiRedrawLabel(MV_X + 56, 57, 76, 19, mvRearVal, sizeof(mvRearVal), buf, theme::TEXT, theme::PANEL,
                 UiFont::Med, UiHAlign::Left);
-  snprintf(buf, sizeof(buf), "цель %.2f", d.targetFront);
+  snprintf(buf, sizeof(buf), "цель %.2f", tgtFront);
   uiRedrawLabel(MV_X + 134, 27, 64, 16, mvFrontTgt, sizeof(mvFrontTgt), buf, theme::TEXT_DIM,
                 theme::PANEL, UiFont::Small, UiHAlign::Left);
-  snprintf(buf, sizeof(buf), "цель %.2f", d.targetRear);
+  snprintf(buf, sizeof(buf), "цель %.2f", tgtRear);
   uiRedrawLabel(MV_X + 134, 59, 64, 16, mvRearTgt, sizeof(mvRearTgt), buf, theme::TEXT_DIM,
                 theme::PANEL, UiFont::Small, UiHAlign::Left);
   snprintf(buf, sizeof(buf), "%+.2f", dF);
@@ -682,7 +683,7 @@ void displayMovementScreen() {
 
   if (fabsf(mvFrontDisp - mvLastFrontBar) >= 0.02f || d.activeFront) {
     mvLastFrontBar = mvFrontDisp;
-    mvDrawBar(MV_X + 4, 46, theme::SCREEN_W - 2 * MV_X - 8, 6, mvFrontDisp, pScale, d.targetFront,
+    mvDrawBar(MV_X + 4, 46, theme::SCREEN_W - 2 * MV_X - 8, 6, mvFrontDisp, pScale, tgtFront,
               colRealF);
     if (d.activeFront)
       mvDrawFlow(MV_X + 4, 46, theme::SCREEN_W - 2 * MV_X - 8, 6,
@@ -690,7 +691,7 @@ void displayMovementScreen() {
   }
   if (fabsf(mvRearDisp - mvLastRearBar) >= 0.02f || d.activeRear) {
     mvLastRearBar = mvRearDisp;
-    mvDrawBar(MV_X + 4, 78, theme::SCREEN_W - 2 * MV_X - 8, 6, mvRearDisp, pScale, d.targetRear,
+    mvDrawBar(MV_X + 4, 78, theme::SCREEN_W - 2 * MV_X - 8, 6, mvRearDisp, pScale, tgtRear,
               colRealR);
     if (d.activeRear)
       mvDrawFlow(MV_X + 4, 78, theme::SCREEN_W - 2 * MV_X - 8, 6,
@@ -700,12 +701,12 @@ void displayMovementScreen() {
   for (uint8_t i = 0; i < PAD_COUNT; i++) {
     const int16_t cx = (i % 2 == 0) ? MV_X : (int16_t)(theme::SCREEN_W / 2 + 1);
     const int16_t cy = (i < 2) ? 94 : 136;
-    const float target = (i < 2) ? d.targetFront : d.targetRear;
+    const float target = d.target[i];
     const float diff = d.pad[i] - target;
     const uint16_t col =
         (fabsf(diff) <= d.tol * 0.5f) ? theme::OK : ((fabsf(diff) <= d.tol) ? theme::WARN : theme::ERR);
     const uint16_t barCol =
-        (d.pad[i] > pScale) ? theme::ERR : ((d.pad[i] < pMin) ? theme::WARN : theme::OK);
+        (d.pad[i] > pScale) ? theme::ERR : ((d.pad[i] < cfg_getPressureMin((int)i)) ? theme::WARN : theme::OK);
     const bool isActive = (i < 2) ? d.activeFront : d.activeRear;
 
     snprintf(buf, sizeof(buf), "%.2f", mvPadDisp[i]);
@@ -728,7 +729,7 @@ void displayMovementScreen() {
 
   if (mvTrendNeedsRedraw) {
     mvTrendNeedsRedraw = false;
-    mvDrawTrend(MV_X, 192, 150, 42, d.targetFront, d.targetRear, pScale);
+    mvDrawTrend(MV_X, 192, 150, 42, tgtFront, tgtRear, pScale);
   }
 
   if (d.settleLeftMs > 0) {
@@ -1615,7 +1616,8 @@ void displayMainScreen() {
   constexpr int16_t GAUGE_W = 158;
   constexpr int16_t GAUGE_H = 128;
 
-  const float pMin = cfg_getPressureMin();
+  const float pMinPad[PAD_COUNT] = { cfg_getPressureMin(0), cfg_getPressureMin(1),
+                                     cfg_getPressureMin(2), cfg_getPressureMin(3) };
   const float pMaxAbs = cfg_getPressureMax();
   const float pScale = (pMaxAbs > 0.1f) ? pMaxAbs : 8.0f;
 
@@ -1777,7 +1779,7 @@ void displayMainScreen() {
     uint16_t barColor = theme::OK;
     if (v > pMaxAbs) {
       barColor = theme::ERR;
-    } else if (v < pMin) {
+    } else if (v < pMinPad[i]) {
       barColor = theme::WARN;
     }
 

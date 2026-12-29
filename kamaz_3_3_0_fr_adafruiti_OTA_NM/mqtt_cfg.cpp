@@ -34,7 +34,10 @@ struct Field {
 // IP и учётные данные брокера сюда осознанно НЕ выведены: секреты и сетевые
 // адреса правятся только с консоли (HA HOST/PORT/USER/PASS/PREFIX).
 const Field kFields[] = {
-    {"pressureMin", VK_MEASURE},
+    {"pressureMinFL", VK_MEASURE},
+    {"pressureMinFR", VK_MEASURE},
+    {"pressureMinRL", VK_MEASURE},
+    {"pressureMinRR", VK_MEASURE},
     {"pressureMax", VK_MEASURE},
     {"masterLowBar", VK_MEASURE},
     {"pressureDeadband", VK_MEASURE},

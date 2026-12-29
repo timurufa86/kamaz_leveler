@@ -10,7 +10,7 @@
 #include "task_pool.h"
 
 /* ── ConfigManager bridge functions (defined in .ino) ── */
-extern float cfg_getPressureMin();
+extern float cfg_getPressureMin(int pad);
 extern float cfg_getPressureMax();
 extern float cfg_getPressureDeadband();
 extern float cfg_getMasterLowBar();
@@ -288,7 +288,7 @@ bool pulsePad(Pad pad, bool inflate, uint32_t durationMs,
 
   uint32_t safeDuration = (durationMs > VALVE_MAX_COMMAND_MS) ? VALVE_MAX_COMMAND_MS : durationMs;
   const uint32_t tDoP = stabilizeMsClamped();
-  const float minP = cfg_getPressureMin();
+  const float minP = cfg_getPressureMin((int)pad);
   const float maxP = cfg_getPressureMax();
   const float dead = cfg_getPressureDeadband();
   const float masterLow = cfg_getMasterLowBar();
@@ -410,7 +410,7 @@ bool pulseAxlePair(bool front, bool inflate, uint32_t durationMs) {
   const Pad padR = front ? PAD_FRONT_RIGHT : PAD_REAR_RIGHT;
   uint32_t safeDuration = (durationMs > VALVE_MAX_COMMAND_MS) ? VALVE_MAX_COMMAND_MS : durationMs;
   const uint32_t tDoP = stabilizeMsClamped();
-  const float minP = cfg_getPressureMin();
+  const float minP = fmaxf(cfg_getPressureMin((int)padL), cfg_getPressureMin((int)padR));
   const float maxP = cfg_getPressureMax();
   const float dead = cfg_getPressureDeadband();
   const float masterLow = cfg_getMasterLowBar();
@@ -545,7 +545,7 @@ bool pulseSidePair(bool left, bool inflate, uint32_t durationMs) {
   const Pad padR = left ? PAD_REAR_LEFT : PAD_REAR_RIGHT;
   uint32_t safeDuration = (durationMs > VALVE_MAX_COMMAND_MS) ? VALVE_MAX_COMMAND_MS : durationMs;
   const uint32_t tDoP = stabilizeMsClamped();
-  const float minP = cfg_getPressureMin();
+  const float minP = fmaxf(cfg_getPressureMin((int)padF), cfg_getPressureMin((int)padR));
   const float maxP = cfg_getPressureMax();
   const float dead = cfg_getPressureDeadband();
   const float masterLow = cfg_getMasterLowBar();
@@ -698,7 +698,7 @@ ManualStartResult startManualOperation(Pad padIdx, bool inflate) {
   if (s_emergencyLatched) return ManualStartResult::Emergency;
   if (currentSystemMode == SystemMode::MOVEMENT) return ManualStartResult::Movement;
 
-  const float minP = cfg_getPressureMin();
+  const float minP = cfg_getPressureMin((int)padIdx);
   const float maxP = cfg_getPressureMax();
   const float dead = cfg_getPressureDeadband();
   const uint32_t tDoP = stabilizeMsClamped();
@@ -844,7 +844,7 @@ void enforceManualPressureSafety() {
   if (p < 0.0f) return; // датчик недостоверен — не трогаем операцию
 
   const float maxP = cfg_getPressureMax();
-  const float minP = cfg_getPressureMin();
+  const float minP = cfg_getPressureMin((int)pad);
   if (manualInflate && p >= maxP) {
     SERIAL_DBG("[MANUAL] СТОП: %.2f >= max %.2f\n", p, maxP);
     stopManualOperation();

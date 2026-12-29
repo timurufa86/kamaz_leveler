@@ -11,14 +11,13 @@
 #include <cmath>
 
 /* ── ConfigManager / ErrorHandler bridge functions (defined in .ino) ── */
-extern float cfg_getPressureMin();
+extern float cfg_getPressureMin(int pad);
 extern float cfg_getPressureMax();
 extern float cfg_getPressureDeadband();
 extern float cfg_getMasterLowBar();
-extern float cfg_getMovementPressureFront();
-extern float cfg_getMovementPressureRear();
+extern float cfg_getMovementPressure(int pad);
 extern float cfg_getMovementTolerance();
-extern float cfg_getParkingPressureBar();
+extern float cfg_getParkingPressure(int pad);
 extern int   cfg_getInflateDelay();
 extern int   cfg_getReleaseDelay();
 extern int   cfg_getMasterCheckSec();
@@ -346,19 +345,10 @@ void setAllManualTargetsFromCurrent() {
 
 /* ====================  setManualTargetsFromParkingPolicy  ==================== */
 void setManualTargetsFromParkingPolicy() {
-  const float parking = cfg_getParkingPressureBar();
   float targets[PAD_COUNT];
-  if (parking > 0.00f) {
-    for (uint8_t i = 0; i < PAD_COUNT; i++) {
-      targets[i] = parking;
-    }
-  } else {
-    const float front = cfg_getMovementPressureFront();
-    const float rear = cfg_getMovementPressureRear();
-    targets[PAD_FRONT_LEFT] = front;
-    targets[PAD_FRONT_RIGHT] = front;
-    targets[PAD_REAR_LEFT] = rear;
-    targets[PAD_REAR_RIGHT] = rear;
+  for (uint8_t i = 0; i < PAD_COUNT; i++) {
+    const float parking = cfg_getParkingPressure(i);
+    targets[i] = (parking > 0.00f) ? parking : cfg_getMovementPressure(i);
   }
 
   MutexGuard guard(xStateMutex);
@@ -368,9 +358,9 @@ void setManualTargetsFromParkingPolicy() {
       manualTargetSet[i] = true;
     }
   }
-  SERIAL_DBG("[MANUAL] Цели стоянки: FL=%.2f FR=%.2f RL=%.2f RR=%.2f (parking=%.2f)\n",
+  SERIAL_DBG("[MANUAL] Цели стоянки: FL=%.2f FR=%.2f RL=%.2f RR=%.2f (по подушкам)\n",
                 targets[PAD_FRONT_LEFT], targets[PAD_FRONT_RIGHT],
-                targets[PAD_REAR_LEFT], targets[PAD_REAR_RIGHT], parking);
+                targets[PAD_REAR_LEFT], targets[PAD_REAR_RIGHT]);
   setDisplayDirty();
 }
 
@@ -393,6 +383,9 @@ bool masterSupplyReadyForWork() {
 }
 
 /* ====================  maintainManualPressure  ==================== */
+/* 3.5.0: поддержание по каждой подушке отдельно (без пар осей).
+   Цель — manualTargetPressure[i], минимум — свой у каждой подушки
+   (pressureMin[i]); пределы дополнительно проверяет pulsePad(). */
 void maintainManualPressure() {
   if (cfg_errorIsActive(ERR_SENSOR)) {
     static uint32_t lastLog = 0;
@@ -412,8 +405,7 @@ void maintainManualPressure() {
     return;
   }
 
-  static uint32_t lastAdjustFront = 0;
-  static uint32_t lastAdjustRear = 0;
+  static uint32_t lastAdjust[PAD_COUNT] = {0, 0, 0, 0};
   static uint32_t lastPressureRequest = 0;
 
   uint32_t currentTime = millis();
@@ -433,17 +425,12 @@ void maintainManualPressure() {
     }
   }
 
-  const float avgFront = (p[PAD_FRONT_LEFT] + p[PAD_FRONT_RIGHT]) * 0.5f;
-  const float avgRear = (p[PAD_REAR_LEFT] + p[PAD_REAR_RIGHT]) * 0.5f;
-  const float tgtFront = (tgt[PAD_FRONT_LEFT] + tgt[PAD_FRONT_RIGHT]) * 0.5f;
-  const float tgtRear = (tgt[PAD_REAR_LEFT] + tgt[PAD_REAR_RIGHT]) * 0.5f;
-  const float diffFront = tgtFront - avgFront;
-  const float diffRear = tgtRear - avgRear;
-  const bool farFront = fabsf(diffFront) > MANUAL_PRESSURE_TOLERANCE;
-  const bool farRear = fabsf(diffRear) > MANUAL_PRESSURE_TOLERANCE;
-  const uint32_t checkIv = (farFront || farRear)
-                             ? MANUAL_FAR_CHECK_INTERVAL_MS
-                             : MANUAL_TARGET_CHECK_INTERVAL_MS;
+  bool far = false;
+  for (uint8_t i = 0; i < PAD_COUNT; i++) {
+    if (fabsf(tgt[i] - p[i]) > MANUAL_PRESSURE_TOLERANCE) { far = true; break; }
+  }
+  const uint32_t checkIv = far ? MANUAL_FAR_CHECK_INTERVAL_MS
+                               : MANUAL_TARGET_CHECK_INTERVAL_MS;
 
   if (currentTime - lastPressureRequest >= checkIv) {
     requestPressureMeasurement();
@@ -454,26 +441,30 @@ void maintainManualPressure() {
   const uint32_t inflMs = (uint32_t)cfg_getInflateDelay() * 1000UL;
   const uint32_t deflMs = (uint32_t)cfg_getReleaseDelay() * 1000UL;
 
-  auto tryAxle = [&](bool front, float diff, uint32_t &lastAdj) {
-    if (fabsf(diff) <= MANUAL_PRESSURE_TOLERANCE) return;
-    if (currentTime - lastAdj < MANUAL_ADJUSTMENT_COOLDOWN_MS) return;
-    if (manifoldIsBusy()) return;
+  for (uint8_t i = 0; i < PAD_COUNT; i++) {
+    const float diff = tgt[i] - p[i];
+    if (fabsf(diff) <= MANUAL_PRESSURE_TOLERANCE) continue;
+    if (currentTime - lastAdjust[i] < MANUAL_ADJUSTMENT_COOLDOWN_MS) continue;
+    if (manifoldIsBusy()) break;
 
     const bool inflate = diff > 0.0f;
-    SERIAL_DBG("[MANUAL] ось %s %s: avg→цель Δ=%.2f\n",
-                  front ? "FRONT" : "REAR",
-                  inflate ? "INFL" : "DEFL", diff);
-    if (pulseAxlePair(front, inflate, inflate ? inflMs : deflMs)) {
-      lastAdj = millis();
+    const float minP = cfg_getPressureMin((int)i);
+    const float maxP = cfg_getPressureMax();
+    const float dead = cfg_getPressureDeadband();
+    if (inflate && p[i] >= maxP - dead) continue;
+    if (!inflate && p[i] <= minP + dead) continue;
+
+    SERIAL_DBG("[MANUAL] %s %s: %.2f -> %.2f (d=%.2f)\n",
+                  padNames[i], inflate ? "INFL" : "DEFL", p[i], tgt[i], diff);
+    if (pulsePad((Pad)i, inflate, inflate ? inflMs : deflMs)) {
+      lastAdjust[i] = millis();
       setDisplayDirty();
     }
-  };
-
-  tryAxle(true, diffFront, lastAdjustFront);
-  tryAxle(false, diffRear, lastAdjustRear);
+  }
 }
 
 /* ====================  maintainMovementPressure  ==================== */
+/* 3.5.0: движение — 4 цели (по подушке), поддержание без пар осей. */
 void maintainMovementPressure() {
   if (!masterSupplyReadyForWork()) {
     static uint32_t lastWaitLog = 0;
@@ -484,8 +475,7 @@ void maintainMovementPressure() {
     return;
   }
 
-  static uint32_t lastAdjustmentTimeFront = 0;
-  static uint32_t lastAdjustmentTimeRear = 0;
+  static uint32_t lastAdjustmentTime[PAD_COUNT] = {0, 0, 0, 0};
   static const uint32_t ADJUSTMENT_COOLDOWN_MS = 5000;
   static uint32_t lastPressureCheck = 0;
 
@@ -497,21 +487,19 @@ void maintainMovementPressure() {
     vTaskDelay(pdMS_TO_TICKS(200));
   }
 
-  float targetPressureFront = cfg_getMovementPressureFront();
-  float targetPressureRear = cfg_getMovementPressureRear();
-  float minPressure = cfg_getPressureMin();
+  float targetPressure[PAD_COUNT];
+  for (uint8_t i = 0; i < PAD_COUNT; i++) {
+    targetPressure[i] = cfg_getMovementPressure((int)i);
+  }
 
-  float avgPressureFront, avgPressureRear;
   float currentPressure[PAD_COUNT];
   float currentMaster;
 
   {
     MutexGuard guard(xStateMutex);
     if (!guard) return;
-    memcpy(currentPressure, pressure, sizeof(pressure));
+    memcpy(currentPressure, pressure, sizeof(currentPressure));
     currentMaster = masterPressure;
-    avgPressureFront = (currentPressure[PAD_FRONT_LEFT] + currentPressure[PAD_FRONT_RIGHT]) / 2.0f;
-    avgPressureRear = (currentPressure[PAD_REAR_LEFT] + currentPressure[PAD_REAR_RIGHT]) / 2.0f;
   }
 
   float masterLow = cfg_getMasterLowBar();
@@ -528,68 +516,41 @@ void maintainMovementPressure() {
     return;
   }
 
-  float diffFront = targetPressureFront - avgPressureFront;
-  float maxPressure = cfg_getPressureMax();
+  const float maxPressure = cfg_getPressureMax();
+  const float deadband = cfg_getPressureDeadband();
+  const uint32_t inflMs = (uint32_t)cfg_getInflateDelay() * 1000UL;
+  const uint32_t deflMs = (uint32_t)cfg_getReleaseDelay() * 1000UL;
 
-  bool canAdjustFront = true;
-  if (diffFront > 0) {
-    if (currentPressure[PAD_FRONT_LEFT] >= maxPressure - cfg_getPressureDeadband() || currentPressure[PAD_FRONT_RIGHT] >= maxPressure - cfg_getPressureDeadband()) {
-      canAdjustFront = false;
-      SERIAL_DBGLN("[MOVEMENT] Передние подушки достигли MAX давления!");
+  for (uint8_t i = 0; i < PAD_COUNT; i++) {
+    const float diff = targetPressure[i] - currentPressure[i];
+    if (fabsf(diff) <= cfg_getMovementTolerance()) continue;
+    if (currentTime - lastAdjustmentTime[i] < ADJUSTMENT_COOLDOWN_MS) continue;
+    if (manifoldIsBusy()) break;
+
+    const bool inflate = diff > 0.0f;
+    const float minP = cfg_getPressureMin((int)i);
+    if (inflate && currentPressure[i] >= maxPressure - deadband) {
+      SERIAL_DBG("[MOVEMENT] %s: достигнут MAX %.1f\n", padNames[i], currentPressure[i]);
+      continue;
     }
-  } else if (diffFront < 0) {
-    if (currentPressure[PAD_FRONT_LEFT] <= minPressure + cfg_getPressureDeadband() || currentPressure[PAD_FRONT_RIGHT] <= minPressure + cfg_getPressureDeadband()) {
-      canAdjustFront = false;
-      SERIAL_DBGLN("[MOVEMENT] Передние подушки достигли MIN давления!");
+    if (!inflate && currentPressure[i] <= minP + deadband) {
+      SERIAL_DBG("[MOVEMENT] %s: достигнут MIN %.1f\n", padNames[i], currentPressure[i]);
+      continue;
     }
-  }
 
-  if (canAdjustFront && fabsf(diffFront) > cfg_getMovementTolerance() && (currentTime - lastAdjustmentTimeFront >= ADJUSTMENT_COOLDOWN_MS)) {
-    const uint32_t inflMs = (uint32_t)cfg_getInflateDelay() * 1000UL;
-    const uint32_t deflMs = (uint32_t)cfg_getReleaseDelay() * 1000UL;
-
-    if (diffFront > 0) {
-      SERIAL_DBG("[MOVEMENT] Накачка передних: %.1f -> %.1f\n", avgPressureFront, targetPressureFront);
-      pulseAxlePair(true, true, inflMs);
-    } else {
-      SERIAL_DBG("[MOVEMENT] Стравливание передних: %.1f -> %.1f\n", avgPressureFront, targetPressureFront);
-      pulseAxlePair(true, false, deflMs);
+    SERIAL_DBG("[MOVEMENT] %s %s: %.1f -> %.1f\n",
+                  padNames[i], inflate ? "INFL" : "DEFL",
+                  currentPressure[i], targetPressure[i]);
+    if (pulsePad((Pad)i, inflate, inflate ? inflMs : deflMs)) {
+      lastAdjustmentTime[i] = currentTime;
+      if (i == PAD_FRONT_LEFT || i == PAD_FRONT_RIGHT) {
+        movementLastAdjustFront = currentTime;
+        movementLastAdjustFrontDir = inflate ? 1 : -1;
+      } else {
+        movementLastAdjustRear = currentTime;
+        movementLastAdjustRearDir = inflate ? 1 : -1;
+      }
+      setDisplayDirty();
     }
-    lastAdjustmentTimeFront = currentTime;
-    movementLastAdjustFront = currentTime;
-    movementLastAdjustFrontDir = (diffFront > 0) ? 1 : -1;
-    setDisplayDirty();
-  }
-
-  float diffRear = targetPressureRear - avgPressureRear;
-
-  bool canAdjustRear = true;
-  if (diffRear > 0) {
-    if (currentPressure[PAD_REAR_LEFT] >= maxPressure - cfg_getPressureDeadband() || currentPressure[PAD_REAR_RIGHT] >= maxPressure - cfg_getPressureDeadband()) {
-      canAdjustRear = false;
-      SERIAL_DBGLN("[MOVEMENT] Задние подушки достигли MAX давления!");
-    }
-  } else if (diffRear < 0) {
-    if (currentPressure[PAD_REAR_LEFT] <= minPressure + cfg_getPressureDeadband() || currentPressure[PAD_REAR_RIGHT] <= minPressure + cfg_getPressureDeadband()) {
-      canAdjustRear = false;
-      SERIAL_DBGLN("[MOVEMENT] Задние подушки достигли MIN давления!");
-    }
-  }
-
-  if (canAdjustRear && fabsf(diffRear) > cfg_getMovementTolerance() && (currentTime - lastAdjustmentTimeRear >= ADJUSTMENT_COOLDOWN_MS)) {
-    const uint32_t inflMs = (uint32_t)cfg_getInflateDelay() * 1000UL;
-    const uint32_t deflMs = (uint32_t)cfg_getReleaseDelay() * 1000UL;
-
-    if (diffRear > 0) {
-      SERIAL_DBG("[MOVEMENT] Накачка задних: %.1f -> %.1f\n", avgPressureRear, targetPressureRear);
-      pulseAxlePair(false, true, inflMs);
-    } else {
-      SERIAL_DBG("[MOVEMENT] Стравливание задних: %.1f -> %.1f\n", avgPressureRear, targetPressureRear);
-      pulseAxlePair(false, false, deflMs);
-    }
-    lastAdjustmentTimeRear = currentTime;
-    movementLastAdjustRear = currentTime;
-    movementLastAdjustRearDir = (diffRear > 0) ? 1 : -1;
-    setDisplayDirty();
   }
 }

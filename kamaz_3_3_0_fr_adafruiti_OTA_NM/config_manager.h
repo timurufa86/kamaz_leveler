@@ -12,7 +12,7 @@
 #include "event_bus.h"
 #include "ui_menu_build.h"
 
-constexpr uint32_t CONFIG_FORMAT_VERSION = 14;   // 14: стоп АВТО при срабатывании СК ресивера
+constexpr uint32_t CONFIG_FORMAT_VERSION = 15;   // 15: 3.5.0 — минимум и цели (движение/стоянка) по подушкам
 
 /** 3.4.0: снимок секции MQTT (контракт kemper_ha/MqttContract.md).
  *  enabled — пункт «HA MQTT» в меню; остальное — параметры брокера. */
@@ -30,7 +30,7 @@ private:
   struct Config {
     uint32_t formatVersion = CONFIG_FORMAT_VERSION;
     // ===== прежние параметры (8.6.x / 8.7.x) =====
-    float pressureMin = 1.0f;
+    float pressureMin[PAD_COUNT] = { 1.0f, 1.0f, 1.0f, 1.0f };  // 3.5.0: минимум по подушке (FL,FR,RL,RR)
     float pressureMax = 7.0f;
     float masterLowBar = 0.5f;       // LOW_PRESSURE если МП < порога; 0.00 = выкл., бар (0…4)
     float tiltThresholdX = 0.5f;
@@ -40,9 +40,8 @@ private:
     int timeInterval = 5;
     int inflateDelay = 4;            // импульс накачки, с (AUTO и ручной)
     int releaseDelay = 7;            // импульс сброса, с (точная зона AUTO = половина)
-    float movementPressureFront = 3.5f;
-    float movementPressureRear = 4.0f;
-    float parkingPressureBar = 1.5f; // после ДВИЖЕНИЕ→РУЧ; 0.00 = взять перед/зад движения
+    float movementPressure[PAD_COUNT] = { 3.5f, 3.5f, 4.0f, 4.0f };  // 3.5.0: цели движения по подушкам (FL,FR,RL,RR)
+    float parkingPressure[PAD_COUNT] = { 1.5f, 1.5f, 1.5f, 1.5f };  // 3.5.0: цели стоянки по подушкам; 0 = из движения
 
     // ===== 8.8.0: магистраль / клапаны =====
     int masterCheckSec = 240;        // период проверки магистрали, с (меню: минуты ×60)
@@ -188,10 +187,17 @@ public:
     // останутся значениями по умолчанию из структуры Config
     currentConfig = Config{};
     currentConfig.formatVersion = CONFIG_FORMAT_VERSION;
-    float val = doc["pressureMin"] | 1.0f;
-    currentConfig.pressureMin = constrain(val, 0.1f, 5.0f);
+    // 3.5.0: минимум по подушкам; старый скаляр pressureMin — миграция на все четыре
+    {
+      static const char *kMinKeys[PAD_COUNT] = {"pressureMinFL", "pressureMinFR", "pressureMinRL", "pressureMinRR"};
+      const float legacyMin = constrain((float)(doc["pressureMin"] | 1.0f), 0.1f, 5.0f);
+      for (int i = 0; i < PAD_COUNT; i++) {
+        const float v = doc[kMinKeys[i]] | legacyMin;
+        currentConfig.pressureMin[i] = constrain(v, 0.1f, 5.0f);
+      }
+    }
 
-    val = doc["pressureMax"] | 7.0f;
+    float val = doc["pressureMax"] | 7.0f;
     currentConfig.pressureMax = constrain(val, 1.0f, 8.0f);
 
     val = doc["masterLowBar"] | 0.5f;
@@ -209,14 +215,23 @@ public:
     currentConfig.inflateDelay = constrain(doc["inflateDelay"] | 4, 1, 10);
     currentConfig.releaseDelay = constrain(doc["releaseDelay"] | 7, 1, 10);
 
-    val = doc["movementPressureFront"] | 3.5f;
-    currentConfig.movementPressureFront = constrain(val, 1.0f, 6.0f);
-
-    val = doc["movementPressureRear"] | 4.0f;
-    currentConfig.movementPressureRear = constrain(val, 1.0f, 6.0f);
-
-    val = doc["parkingPressureBar"] | 1.5f;
-    currentConfig.parkingPressureBar = constrain(val, 0.0f, 6.0f);
+    // 3.5.0: цели движения/стоянки по подушкам; старые «перед/зад» и P стоянки — миграция
+    {
+      static const char *kMovKeys[PAD_COUNT] = {"movementPressureFL", "movementPressureFR", "movementPressureRL", "movementPressureRR"};
+      static const char *kParkKeys[PAD_COUNT] = {"parkingPressureFL", "parkingPressureFR", "parkingPressureRL", "parkingPressureRR"};
+      const float legFront = doc["movementPressureFront"] | 3.5f;
+      const float legRear = doc["movementPressureRear"] | 4.0f;
+      const float legMov[PAD_COUNT] = {legFront, legFront, legRear, legRear};
+      for (int i = 0; i < PAD_COUNT; i++) {
+        const float v = doc[kMovKeys[i]] | legMov[i];
+        currentConfig.movementPressure[i] = constrain(v, 1.0f, 6.0f);
+      }
+      const float legPark = doc["parkingPressureBar"] | 1.5f;
+      for (int i = 0; i < PAD_COUNT; i++) {
+        const float v = doc[kParkKeys[i]] | legPark;
+        currentConfig.parkingPressure[i] = constrain(v, 0.0f, 6.0f);
+      }
+    }
 
     // ===== 8.8.0: магистраль / клапаны =====
     currentConfig.masterCheckSec = constrain((int)(doc["masterCheckSec"] | 240), 30, 600);
@@ -362,18 +377,17 @@ public:
     }
 
     SERIAL_DBG("[CFG] Конфигурация загружена успешно (формат файла: %u)\n", formatVersion);
-    // Cross-field: min < max, цели движения в пределах.
-    if (currentConfig.pressureMin >= currentConfig.pressureMax) {
-      SERIAL_DBGLN("[CFG] pressureMin >= pressureMax — исправляю");
-      currentConfig.pressureMin = 1.0f;
-      currentConfig.pressureMax = 7.0f;
+    // Cross-field: min < max по каждой подушке, цели движения в пределах её минимума.
+    for (int i = 0; i < PAD_COUNT; i++) {
+      if (currentConfig.pressureMin[i] >= currentConfig.pressureMax) {
+        SERIAL_DBGLN("[CFG] pressureMin >= pressureMax — исправляю");
+        currentConfig.pressureMin[i] = 1.0f;
+        currentConfig.pressureMax = 7.0f;
+      }
+      currentConfig.movementPressure[i] = constrain(
+          currentConfig.movementPressure[i], currentConfig.pressureMin[i],
+          currentConfig.pressureMax);
     }
-    currentConfig.movementPressureFront =
-        constrain(currentConfig.movementPressureFront, currentConfig.pressureMin,
-                  currentConfig.pressureMax);
-    currentConfig.movementPressureRear =
-        constrain(currentConfig.movementPressureRear, currentConfig.pressureMin,
-                  currentConfig.pressureMax);
     if (currentConfig.fineZoneRatio >= currentConfig.coarseZoneRatio) {
       currentConfig.fineZoneRatio = currentConfig.coarseZoneRatio * 0.4f;
     }
@@ -460,7 +474,10 @@ public:
    *  includeSecrets=false: токен не отдаётся, вместо него haTokenSet. */
   static void toJson(JsonObject dst, bool includeSecrets) {
     dst["formatVersion"] = CONFIG_FORMAT_VERSION;
-    dst["pressureMin"] = currentConfig.pressureMin;
+    dst["pressureMinFL"] = currentConfig.pressureMin[PAD_FRONT_LEFT];
+    dst["pressureMinFR"] = currentConfig.pressureMin[PAD_FRONT_RIGHT];
+    dst["pressureMinRL"] = currentConfig.pressureMin[PAD_REAR_LEFT];
+    dst["pressureMinRR"] = currentConfig.pressureMin[PAD_REAR_RIGHT];
     dst["pressureMax"] = currentConfig.pressureMax;
     dst["masterLowBar"] = currentConfig.masterLowBar;
     dst["tiltThresholdX"] = currentConfig.tiltThresholdX;
@@ -470,9 +487,14 @@ public:
     dst["timeInterval"] = currentConfig.timeInterval;
     dst["inflateDelay"] = currentConfig.inflateDelay;
     dst["releaseDelay"] = currentConfig.releaseDelay;
-    dst["movementPressureFront"] = currentConfig.movementPressureFront;
-    dst["movementPressureRear"] = currentConfig.movementPressureRear;
-    dst["parkingPressureBar"] = currentConfig.parkingPressureBar;
+    dst["movementPressureFL"] = currentConfig.movementPressure[PAD_FRONT_LEFT];
+    dst["movementPressureFR"] = currentConfig.movementPressure[PAD_FRONT_RIGHT];
+    dst["movementPressureRL"] = currentConfig.movementPressure[PAD_REAR_LEFT];
+    dst["movementPressureRR"] = currentConfig.movementPressure[PAD_REAR_RIGHT];
+    dst["parkingPressureFL"] = currentConfig.parkingPressure[PAD_FRONT_LEFT];
+    dst["parkingPressureFR"] = currentConfig.parkingPressure[PAD_FRONT_RIGHT];
+    dst["parkingPressureRL"] = currentConfig.parkingPressure[PAD_REAR_LEFT];
+    dst["parkingPressureRR"] = currentConfig.parkingPressure[PAD_REAR_RIGHT];
     dst["masterCheckSec"] = currentConfig.masterCheckSec;
     dst["manualMaxTimeSec"] = currentConfig.manualMaxTimeSec;
     dst["pressureDeadband"] = currentConfig.pressureDeadband;
@@ -548,14 +570,17 @@ public:
   /** 10.16.0: поля, разрешённые к записи из HTTP-API (безопасное подмножество). */
   static bool isSafeConfigKey(const char *key) {
     static const char *keys[] = {
-        "pressureMin", "pressureMax", "masterLowBar", "pressureDeadband",
+        "pressureMinFL", "pressureMinFR", "pressureMinRL", "pressureMinRR",
+        "pressureMax", "masterLowBar", "pressureDeadband",
         "pressureStabilizeMs", "pressureIdleMin", "inflateDelay", "releaseDelay",
         "manualMaxTimeSec", "masterCheckSec", "tiltThresholdX", "tiltThresholdY",
         "nivCount", "timeInterval", "coarseZoneRatio", "fineZoneRatio",
         "worseningRatio", "stableThresholdDeg", "stableHoldMs", "stableTimeoutSec",
-        "movementEnabled", "movementPressureFront", "movementPressureRear",
+        "movementEnabled", "movementPressureFL", "movementPressureFR",
+        "movementPressureRL", "movementPressureRR",
+        "parkingPressureFL", "parkingPressureFR", "parkingPressureRL", "parkingPressureRR",
         "movementDurationSec", "movementSettleSec", "movementCheckSec",
-        "movementTolerance", "parkingPressureBar", "gyroThreshold",
+        "movementTolerance", "gyroThreshold",
         "gyroBumpThreshold", "accelThreshold", "imuMotionDet", "backlightOffMin",
         "frameMs", "redrawAngleThr", "redrawPressureThr", "haEnabled",
         /* 3.0.0: скорость и сухой контакт давления */
@@ -620,7 +645,10 @@ public:
       return;
     }
 
-    takeF("pressureMin", currentConfig.pressureMin, 0.1f, 5.0f);
+    takeF("pressureMinFL", currentConfig.pressureMin[PAD_FRONT_LEFT], 0.1f, 5.0f);
+    takeF("pressureMinFR", currentConfig.pressureMin[PAD_FRONT_RIGHT], 0.1f, 5.0f);
+    takeF("pressureMinRL", currentConfig.pressureMin[PAD_REAR_LEFT], 0.1f, 5.0f);
+    takeF("pressureMinRR", currentConfig.pressureMin[PAD_REAR_RIGHT], 0.1f, 5.0f);
     takeF("pressureMax", currentConfig.pressureMax, 1.0f, 8.0f);
     takeF("masterLowBar", currentConfig.masterLowBar, 0.0f, 4.0f);
     takeF("pressureDeadband", currentConfig.pressureDeadband, 0.05f, 0.5f);
@@ -641,13 +669,18 @@ public:
     takeI("stableHoldMs", currentConfig.stableHoldMs, 500, 3000);
     takeI("stableTimeoutSec", currentConfig.stableTimeoutSec, 2, 15);
     takeB("movementEnabled", currentConfig.movementEnabled);
-    takeF("movementPressureFront", currentConfig.movementPressureFront, 1.0f, 6.0f);
-    takeF("movementPressureRear", currentConfig.movementPressureRear, 1.0f, 6.0f);
+    takeF("movementPressureFL", currentConfig.movementPressure[PAD_FRONT_LEFT], 1.0f, 6.0f);
+    takeF("movementPressureFR", currentConfig.movementPressure[PAD_FRONT_RIGHT], 1.0f, 6.0f);
+    takeF("movementPressureRL", currentConfig.movementPressure[PAD_REAR_LEFT], 1.0f, 6.0f);
+    takeF("movementPressureRR", currentConfig.movementPressure[PAD_REAR_RIGHT], 1.0f, 6.0f);
+    takeF("parkingPressureFL", currentConfig.parkingPressure[PAD_FRONT_LEFT], 0.0f, 6.0f);
+    takeF("parkingPressureFR", currentConfig.parkingPressure[PAD_FRONT_RIGHT], 0.0f, 6.0f);
+    takeF("parkingPressureRL", currentConfig.parkingPressure[PAD_REAR_LEFT], 0.0f, 6.0f);
+    takeF("parkingPressureRR", currentConfig.parkingPressure[PAD_REAR_RIGHT], 0.0f, 6.0f);
     takeI("movementDurationSec", currentConfig.movementDurationSec, 20, 300);
     takeI("movementSettleSec", currentConfig.movementSettleSec, 20, 300);
     takeI("movementCheckSec", currentConfig.movementCheckSec, 20, 600);
     takeF("movementTolerance", currentConfig.movementTolerance, 0.1f, 0.5f);
-    takeF("parkingPressureBar", currentConfig.parkingPressureBar, 0.0f, 6.0f);
     takeI("gyroThreshold", currentConfig.gyroThreshold, 1, 25);
     takeI("gyroBumpThreshold", currentConfig.gyroBumpThreshold, 1, 25);
     takeI("accelThreshold", currentConfig.accelThreshold, 100, 3000);
@@ -664,23 +697,23 @@ public:
     takeB("presSwStopAuto", currentConfig.presSwStopAuto);   // 3.2.0
 
     // Cross-field (как в load()): min < max, цели движения в пределах, fine < coarse.
-    if (currentConfig.pressureMin >= currentConfig.pressureMax) {
-      currentConfig.pressureMin = 1.0f;
-      currentConfig.pressureMax = 7.0f;
+    for (int i = 0; i < PAD_COUNT; i++) {
+      if (currentConfig.pressureMin[i] >= currentConfig.pressureMax) {
+        currentConfig.pressureMin[i] = 1.0f;
+        currentConfig.pressureMax = 7.0f;
+      }
+      currentConfig.movementPressure[i] = constrain(
+          currentConfig.movementPressure[i], currentConfig.pressureMin[i],
+          currentConfig.pressureMax);
     }
-    currentConfig.movementPressureFront =
-        constrain(currentConfig.movementPressureFront, currentConfig.pressureMin,
-                  currentConfig.pressureMax);
-    currentConfig.movementPressureRear =
-        constrain(currentConfig.movementPressureRear, currentConfig.pressureMin,
-                  currentConfig.pressureMax);
     if (currentConfig.fineZoneRatio >= currentConfig.coarseZoneRatio) {
       currentConfig.fineZoneRatio = currentConfig.coarseZoneRatio * 0.4f;
     }
   }
 
-  static float getPressureMin() {
-    return currentConfig.pressureMin;
+  static int padClamp(int pad) { return (pad >= 0 && pad < PAD_COUNT) ? pad : 0; }
+  static float getPressureMin(int pad) {
+    return currentConfig.pressureMin[padClamp(pad)];
   }
   static float getPressureMax() {
     return currentConfig.pressureMax;
@@ -709,24 +742,15 @@ public:
   static int getReleaseDelay() {
     return currentConfig.releaseDelay;
   }
-  static float getMovementPressureFront() {
-    return currentConfig.movementPressureFront;
-  }
-  static float getMovementPressureRear() {
-    return currentConfig.movementPressureRear;
-  }
-  static float getParkingPressureBar() {
-    return currentConfig.parkingPressureBar;
-  }
-
   static float getMovementPressure(int pad) {
-    return (pad == PAD_FRONT_LEFT || pad == PAD_FRONT_RIGHT)
-             ? currentConfig.movementPressureFront
-             : currentConfig.movementPressureRear;
+    return currentConfig.movementPressure[padClamp(pad)];
+  }
+  static float getParkingPressure(int pad) {
+    return currentConfig.parkingPressure[padClamp(pad)];
   }
 
-  static void setPressureMin(float v) {
-    currentConfig.pressureMin = v;
+  static void setPressureMin(int pad, float v) {
+    currentConfig.pressureMin[padClamp(pad)] = constrain(v, 0.1f, 5.0f);
   }
   static void setPressureMax(float v) {
     currentConfig.pressureMax = v;
@@ -757,14 +781,11 @@ public:
   static void setReleaseDelay(int v) {
     currentConfig.releaseDelay = v;
   }
-  static void setMovementPressureFront(float v) {
-    currentConfig.movementPressureFront = v;
+  static void setMovementPressure(int pad, float v) {
+    currentConfig.movementPressure[padClamp(pad)] = constrain(v, 1.0f, 6.0f);
   }
-  static void setMovementPressureRear(float v) {
-    currentConfig.movementPressureRear = v;
-  }
-  static void setParkingPressureBar(float v) {
-    currentConfig.parkingPressureBar = constrain(v, 0.0f, 6.0f);
+  static void setParkingPressure(int pad, float v) {
+    currentConfig.parkingPressure[padClamp(pad)] = constrain(v, 0.0f, 6.0f);
   }
 
   /* ===== 8.8.0: аксессоры новых параметров ===== */
@@ -836,15 +857,20 @@ public:
 
   /** On-demand (TEST CFG) — always prints; not gated by DEBUG. */
   static void dumpToSerial() {
-    Serial.printf("[CFG] v%u | Pmin=%.2fбар Pmax=%.2fбар Наклон X=%.2f° Y=%.2f° Ярк=%d%% Попыток=%d Инт=%dмин СБРОС=%dс НАКАЧ=%dс\n",
-                  (unsigned)currentConfig.formatVersion, currentConfig.pressureMin, currentConfig.pressureMax,
+    Serial.printf("[CFG] v%u | Pmin=%.2f/%.2f/%.2f/%.2fбар Pmax=%.2fбар Наклон X=%.2f° Y=%.2f° Ярк=%d%% Попыток=%d Инт=%dмин СБРОС=%dс НАКАЧ=%dс\n",
+                  (unsigned)currentConfig.formatVersion,
+                  currentConfig.pressureMin[0], currentConfig.pressureMin[1],
+                  currentConfig.pressureMin[2], currentConfig.pressureMin[3],
+                  currentConfig.pressureMax,
                   currentConfig.tiltThresholdX, currentConfig.tiltThresholdY, currentConfig.contrast,
                   currentConfig.nivCount, currentConfig.timeInterval,
                   currentConfig.releaseDelay, currentConfig.inflateDelay);
-    Serial.printf("[CFG] Движение: en=%d перед=%.2f зад=%.2f стоянка=%.2f длит=%dс усп=%dс пров=%dс доп=%.2f гиро=%d акс=%d\n",
+    Serial.printf("[CFG] Движение: en=%d Pдвиж=%.2f/%.2f/%.2f/%.2f Pстоянки=%.2f/%.2f/%.2f/%.2f длит=%dс усп=%dс пров=%dс доп=%.2f гиро=%d акс=%d\n",
                   currentConfig.movementEnabled ? 1 : 0,
-                  currentConfig.movementPressureFront, currentConfig.movementPressureRear,
-                  currentConfig.parkingPressureBar,
+                  currentConfig.movementPressure[0], currentConfig.movementPressure[1],
+                  currentConfig.movementPressure[2], currentConfig.movementPressure[3],
+                  currentConfig.parkingPressure[0], currentConfig.parkingPressure[1],
+                  currentConfig.parkingPressure[2], currentConfig.parkingPressure[3],
                   currentConfig.movementDurationSec, currentConfig.movementSettleSec, currentConfig.movementCheckSec,
                   currentConfig.movementTolerance, currentConfig.gyroThreshold, currentConfig.accelThreshold);
     Serial.printf("[CFG] Магистраль=%dс | Клапаны: макс=%dс зона=%.2f выравн=%dмс пауза=%dмин | Авто: грубая=%.2f точная=%.2f хуже=%.2f\n",
@@ -983,16 +1009,15 @@ float cfg_getImuEmaSpikeThr();
 float cfg_getImuSlewDps();
 float cfg_getZeroAngleX();
 float cfg_getZeroAngleY();
-float cfg_getMovementPressureFront();
-float cfg_getMovementPressureRear();
+float cfg_getMovementPressure(int pad);
+float cfg_getParkingPressure(int pad);
 float cfg_getMovementTolerance();
 void cfg_setMasterLowBar(float v);
 void cfg_setBacklightOffMin(int v);
-float cfg_getPressureMin();
+float cfg_getPressureMin(int pad);
 float cfg_getPressureMax();
 float cfg_getPressureDeadband();
 float cfg_getMasterLowBar();
-float cfg_getParkingPressureBar();
 int   cfg_getInflateDelay();
 int   cfg_getReleaseDelay();
 int   cfg_getMasterCheckSec();

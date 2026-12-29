@@ -43,8 +43,8 @@ float cfg_getImuEmaSpikeThr()       { return ConfigManager::getImuEmaSpikeThr();
 float cfg_getImuSlewDps()           { return ConfigManager::getImuSlewDps(); }
 float cfg_getZeroAngleX()           { return ConfigManager::getZeroAngleX(); }
 float cfg_getZeroAngleY()           { return ConfigManager::getZeroAngleY(); }
-float cfg_getMovementPressureFront(){ return ConfigManager::getMovementPressureFront(); }
-float cfg_getMovementPressureRear() { return ConfigManager::getMovementPressureRear(); }
+float cfg_getMovementPressure(int pad) { return ConfigManager::getMovementPressure(pad); }
+float cfg_getParkingPressure(int pad)  { return ConfigManager::getParkingPressure(pad); }
 float cfg_getMovementTolerance()    { return ConfigManager::getMovementTolerance(); }
 
 void cfg_setMasterLowBar(float v) { ConfigManager::setMasterLowBar(v); }
@@ -52,11 +52,10 @@ void cfg_setBacklightOffMin(int v) { ConfigManager::setBacklightOffMin(v); }
 // cfg_taskMonitorUpdate — placed after TaskMonitor class definition below
 
 /* ── Bridge functions for ConfigManager (pressure/valve/auto-level modules) ── */
-float cfg_getPressureMin()          { return ConfigManager::getPressureMin(); }
+float cfg_getPressureMin(int pad)    { return ConfigManager::getPressureMin(pad); }
 float cfg_getPressureMax()          { return ConfigManager::getPressureMax(); }
 float cfg_getPressureDeadband()     { return ConfigManager::getPressureDeadband(); }
 float cfg_getMasterLowBar()         { return ConfigManager::getMasterLowBar(); }
-float cfg_getParkingPressureBar()   { return ConfigManager::getParkingPressureBar(); }
 int   cfg_getInflateDelay()         { return ConfigManager::getInflateDelay(); }
 int   cfg_getReleaseDelay()         { return ConfigManager::getReleaseDelay(); }
 int   cfg_getMasterCheckSec()       { return ConfigManager::getMasterCheckSec(); }
@@ -166,13 +165,15 @@ void applyRuntimeSettings() {
 void saveMenuSettings() {
   if (!settingsChanged) return;
 
-  if (editPressureMin >= editPressureMax) {
-    SERIAL_DBGLN("[MENU] Отклонено: pressureMin >= pressureMax");
-    Logger::log(Logger::WARNING, "MENU", "min >= max — не сохранено");
-    return;
+  for (int i = 0; i < PAD_COUNT; i++) {
+    if (editPressureMin[i] >= editPressureMax) {
+      SERIAL_DBGLN("[MENU] Отклонено: pressureMin >= pressureMax");
+      Logger::log(Logger::WARNING, "MENU", "min >= max — не сохранено");
+      return;
+    }
+    editMovementPressure[i] = constrain(editMovementPressure[i], editPressureMin[i], editPressureMax);
+    editParkingPressure[i] = constrain(editParkingPressure[i], 0.0f, 6.0f);
   }
-  editMovementPressureFront = constrain(editMovementPressureFront, editPressureMin, editPressureMax);
-  editMovementPressureRear = constrain(editMovementPressureRear, editPressureMin, editPressureMax);
   if (editFineZone >= editCoarseZone) {
     editFineZone = editCoarseZone * 0.4f;
   }
@@ -181,15 +182,16 @@ void saveMenuSettings() {
   ConfigManager::setInflateDelay(editInflateDelay);
   ConfigManager::setTiltThresholdX(editTiltX);
   ConfigManager::setTiltThresholdY(editTiltY);
-  ConfigManager::setPressureMin(editPressureMin);
+  for (int i = 0; i < PAD_COUNT; i++) ConfigManager::setPressureMin(i, editPressureMin[i]);
   ConfigManager::setPressureMax(editPressureMax);
   ConfigManager::setMasterLowBar(editMasterLowTenths * 0.1f);
   ConfigManager::setNivCount(editNivCount);
   ConfigManager::setTimeInterval(editTimeInterval);
   ConfigManager::setContrast(editContrast);
-  ConfigManager::setMovementPressureFront(editMovementPressureFront);
-  ConfigManager::setMovementPressureRear(editMovementPressureRear);
-  ConfigManager::setParkingPressureBar(editParkingPressure);
+  for (int i = 0; i < PAD_COUNT; i++) {
+    ConfigManager::setMovementPressure(i, editMovementPressure[i]);
+    ConfigManager::setParkingPressure(i, editParkingPressure[i]);
+  }
 
   // ===== 8.8.0: новые параметры =====
   ConfigManager::setMasterCheckSec(constrain(editMasterCheck, 1, 10) * 60);
